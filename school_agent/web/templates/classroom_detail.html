@@ -69,15 +69,15 @@
         </div>
         <div class="grid grid-cols-3 gap-3">
             <div class="bg-emerald-50 rounded-xl p-4 text-center">
-                <div class="text-2xl font-bold text-emerald-700">{{ attendance.present }}</div>
+                <div id="att-present" class="text-2xl font-bold text-emerald-700">{{ attendance.present }}</div>
                 <div class="text-xs text-emerald-600 mt-0.5">Keldi</div>
             </div>
             <div class="bg-red-50 rounded-xl p-4 text-center">
-                <div class="text-2xl font-bold text-red-700">{{ attendance.absent }}</div>
+                <div id="att-absent" class="text-2xl font-bold text-red-700">{{ attendance.absent }}</div>
                 <div class="text-xs text-red-600 mt-0.5">Kelmadi</div>
             </div>
             <div class="bg-slate-100 rounded-xl p-4 text-center">
-                <div class="text-2xl font-bold text-slate-600">{{ attendance.unmarked }}</div>
+                <div id="att-unmarked" class="text-2xl font-bold text-slate-600">{{ attendance.unmarked }}</div>
                 <div class="text-xs text-slate-500 mt-0.5">Belgilanmagan</div>
             </div>
         </div>
@@ -200,7 +200,7 @@
                     </div>
                 </td>
 
-                <td class="px-6 py-4 text-center">
+                <td class="px-6 py-4 text-center att-cell" data-att-sid="{{ s.id }}">
                     {% if s.attendance == 'present' %}
                     <span class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-sm font-medium bg-emerald-100 text-emerald-700">
                         <i data-lucide="check" class="w-4 h-4"></i> Keldi
@@ -236,6 +236,68 @@
 <script>
 const ROOM_ID = {{ room.id }};
 const MAHALLAS = {{ mahallas | map(attribute='name') | list | tojson }};
+const SEL_DATE = "{{ selected_date }}";
+const TODAY = "{{ today }}";
+
+// ===== REAL-VAQT DAVOMAT (kamera avtomatik belgilaydi - sahifani
+// qayta yuklamasdan ko'rsin). Faqat BUGUN ko'rilayotganda polling. =====
+function attBadge(status) {
+    if (status === 'present')
+        return '<span class="inline-flex items-center gap-1.5 px-4 py-2 ' +
+            'rounded-full text-sm font-medium bg-emerald-100 text-emerald-700">' +
+            '<i data-lucide="check" class="w-4 h-4"></i> Keldi</span>';
+    if (status === 'absent')
+        return '<span class="inline-flex items-center gap-1.5 px-4 py-2 ' +
+            'rounded-full text-sm font-medium bg-red-100 text-red-700">' +
+            '<i data-lucide="x" class="w-4 h-4"></i> Kelmadi</span>';
+    return '<span class="inline-flex items-center gap-1.5 px-4 py-2 ' +
+        'rounded-full text-sm font-medium bg-slate-100 text-slate-400">' +
+        '<i data-lucide="minus" class="w-4 h-4"></i> Belgilanmagan</span>';
+}
+
+async function refreshAttendance() {
+    try {
+        const r = await fetch('/api/classrooms/' + ROOM_ID +
+            '/attendance?date=' + TODAY, { cache: 'no-store' });
+        if (!r.ok) return;
+        const j = await r.json();
+        if (!j || !j.success || !j.data) return;
+        const s = j.data.summary || {};
+        const set = (id, v) => {
+            const el = document.getElementById(id);
+            if (el && v != null && el.textContent != String(v))
+                el.textContent = v;
+        };
+        set('att-present', s.present);
+        set('att-absent', s.absent);
+        set('att-unmarked', s.unmarked);
+        let changed = false;
+        (j.data.students || []).forEach(st => {
+            const cell = document.querySelector(
+                '.att-cell[data-att-sid="' + st.id + '"]');
+            if (!cell) return;
+            const cur = cell.getAttribute('data-att-st') || '';
+            if (cur !== st.attendance) {
+                cell.innerHTML = attBadge(st.attendance);
+                cell.setAttribute('data-att-st', st.attendance);
+                changed = true;
+            }
+        });
+        if (changed && window.lucide && lucide.createIcons)
+            lucide.createIcons();
+    } catch (e) { /* tarmoq xatosi - keyingi urinishda */ }
+}
+
+if (SEL_DATE === TODAY) {
+    // boshlang'ich holatni belgilab qo'yamiz (keraksiz qayta chizmaslik)
+    document.querySelectorAll('.att-cell').forEach(c => {
+        const t = c.textContent || '';
+        c.setAttribute('data-att-st',
+            t.indexOf('Keldi') >= 0 ? 'present' :
+            t.indexOf('Kelmadi') >= 0 ? 'absent' : 'none');
+    });
+    setInterval(refreshAttendance, 4000);
+}
 
 // Davomat ko'rish sanasini almashtirish (faqat ko'rish - read-only)
 function goDate(d) {

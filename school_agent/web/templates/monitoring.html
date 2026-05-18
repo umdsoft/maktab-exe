@@ -1,0 +1,175 @@
+{% extends "base.html" %}
+{% block title %}Jonli kuzatuv · Maktab Agenti{% endblock %}
+
+{% block content %}
+<nav class="text-sm text-slate-500 mb-4 flex items-center gap-2">
+    <a href="{{ url_for('index') }}" class="hover:text-brand-600">Dashboard</a>
+    <i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
+    <span class="text-slate-700 font-medium">Jonli kuzatuv</span>
+</nav>
+
+<div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 mb-5">
+    <div class="flex items-center justify-between flex-wrap gap-4">
+        <div class="flex items-center gap-4">
+            <div class="w-14 h-14 rounded-2xl bg-brand-50 text-brand-600 flex items-center justify-center">
+                <i data-lucide="activity" class="w-7 h-7"></i>
+            </div>
+            <div>
+                <h2 class="text-2xl font-bold text-slate-900">Jonli kuzatuv</h2>
+                <p class="mt-1 text-sm text-slate-500">
+                    Agent ko'rayotgan kamera + tanish + davomat — real-vaqt
+                </p>
+            </div>
+        </div>
+        <div id="agent-badge"
+             class="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium bg-slate-100 text-slate-500">
+            <span class="w-2.5 h-2.5 rounded-full bg-slate-400"></span>
+            Tekshirilmoqda...
+        </div>
+    </div>
+    <p id="agent-meta" class="mt-4 pt-4 border-t border-slate-100 text-xs text-slate-400">—</p>
+</div>
+
+<div id="rooms" class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div id="rooms-empty" class="bg-white rounded-2xl border border-slate-200 px-6 py-12 text-center text-slate-400">
+        Yuklanmoqda...
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function fmtAgo(iso) {
+    if (!iso) return '—';
+    const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+    if (s < 60) return Math.round(s) + 's oldin';
+    if (s < 3600) return Math.round(s / 60) + ' daq oldin';
+    return Math.round(s / 3600) + ' soat oldin';
+}
+function pill(st) {
+    const m = {
+        present: ['bg-emerald-100 text-emerald-700', 'Keldi (yozildi)'],
+        already: ['bg-emerald-50 text-emerald-600', 'Allaqachon keldi'],
+        pending: ['bg-amber-100 text-amber-700', 'Tasdiqlanmoqda'],
+    }[st] || ['bg-slate-100 text-slate-500', st || '—'];
+    return '<span class="px-2 py-0.5 rounded-full text-xs font-medium ' +
+        m[0] + '">' + m[1] + '</span>';
+}
+
+function ensureCard(rid) {
+    let c = document.getElementById('card-' + rid);
+    if (c) return c;
+    const empty = document.getElementById('rooms-empty');
+    if (empty) empty.remove();
+    c = document.createElement('div');
+    c.id = 'card-' + rid;
+    c.className = 'bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden';
+    c.innerHTML =
+      '<div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between">' +
+        '<div class="flex items-center gap-2.5">' +
+          '<span id="dot-' + rid + '" class="w-2.5 h-2.5 rounded-full bg-slate-300"></span>' +
+          '<span id="nm-' + rid + '" class="font-semibold text-slate-900">Kamera</span>' +
+        '</div>' +
+        '<span id="st-' + rid + '" class="text-xs px-2 py-1 rounded-lg bg-slate-100 text-slate-500">—</span>' +
+      '</div>' +
+      '<div class="bg-slate-900 relative" style="aspect-ratio:4/3;">' +
+        '<img id="prev-' + rid + '" class="w-full h-full object-contain" ' +
+          'alt="" onerror="this.style.opacity=0" onload="this.style.opacity=1">' +
+        '<div id="noprev-' + rid + '" class="absolute inset-0 flex items-center ' +
+          'justify-center text-slate-500 text-sm">Kamera tasviri yo\'q ' +
+          '(dars vaqti emas yoki agent o\'chiq)</div>' +
+      '</div>' +
+      '<div class="p-5 space-y-2 text-sm">' +
+        '<div class="flex justify-between"><span class="text-slate-500">Guruh</span>' +
+          '<span id="gr-' + rid + '" class="text-slate-800">—</span></div>' +
+        '<div class="flex justify-between"><span class="text-slate-500">Hozir kadrda yuz</span>' +
+          '<span id="fc-' + rid + '" class="text-slate-800 font-semibold">0</span></div>' +
+        '<div class="flex justify-between gap-3"><span class="text-slate-500">Oxirgi tanish</span>' +
+          '<span id="lm-' + rid + '" class="text-right text-slate-400">—</span></div>' +
+        '<div class="flex justify-between"><span class="text-slate-500">Bugun belgilangan</span>' +
+          '<span id="mk-' + rid + '" class="text-slate-800">—</span></div>' +
+        '<div id="lf-' + rid + '" class="text-xs text-slate-400 pt-1">—</div>' +
+      '</div>';
+    document.getElementById('rooms').appendChild(c);
+    return c;
+}
+
+function updateCard(rid, r) {
+    ensureCard(rid);
+    const set = (id, html) => { const e = document.getElementById(id);
+        if (e && e.innerHTML !== html) e.innerHTML = html; };
+    document.getElementById('dot-' + rid).className =
+        'w-2.5 h-2.5 rounded-full ' +
+        (r.recording ? 'bg-emerald-500 animate-pulse' : 'bg-slate-300');
+    set('nm-' + rid, r.camera_name || ('Xona ' + rid));
+    const stEl = document.getElementById('st-' + rid);
+    stEl.textContent = r.state || '—';
+    stEl.className = 'text-xs px-2 py-1 rounded-lg ' + (r.recording ?
+        'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500');
+    set('gr-' + rid, (r.cohort_id ? ('sinf #' + r.cohort_id) : '—') +
+        (r.subject ? (' · ' + r.subject) : ''));
+    set('fc-' + rid, (r.faces != null ? r.faces : 0));
+    const lm = r.last_match;
+    set('lm-' + rid, lm ? ('<span class="font-mono">' + (lm.code || '?') +
+        '</span> · cos=<b>' + lm.cos + '</b> · ' + pill(lm.status) +
+        ' <span class="text-slate-400">(' + fmtAgo(lm.at) + ')</span>')
+        : '<span class="text-slate-400">hali tanilmadi</span>');
+    const mk = r.marked || [];
+    set('mk-' + rid, mk.length ? mk.join(', ') :
+        '<span class="text-slate-400">yo\'q</span>');
+    set('lf-' + rid, 'Oxirgi kadr: ' + fmtAgo(r.last_frame));
+}
+
+async function tick() {
+    let j;
+    try {
+        j = (await (await fetch('/api/agent/status',
+            { cache: 'no-store' })).json()).data;
+    } catch (e) { return; }
+    if (!j) return;
+    const badge = document.getElementById('agent-badge');
+    if (j.alive) {
+        badge.className = 'inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium bg-emerald-100 text-emerald-700';
+        badge.innerHTML = '<span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span> Agent ishlayapti';
+    } else {
+        badge.className = 'inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium bg-red-100 text-red-700';
+        badge.innerHTML = '<span class="w-2.5 h-2.5 rounded-full bg-red-500"></span> Agent to\'xtagan';
+    }
+    document.getElementById('agent-meta').textContent =
+        'PID: ' + (j.pid || '—') + ' · ishga tushgan: ' +
+        fmtAgo(j.started_at) + ' · oxirgi signal: ' +
+        (j.age_sec != null ? j.age_sec + 's oldin' : '—') +
+        (j.reason ? (' · ' + j.reason) : '');
+    const ids = Object.keys(j.rooms || {});
+    if (!ids.length && !document.querySelector('[id^="card-"]')) {
+        const e = document.getElementById('rooms-empty');
+        if (e) e.textContent = j.alive ? 'Kamera kutilmoqda...' :
+            "Agent ishlamayapti — run_attendance.py ni ishga tushiring";
+        return;
+    }
+    ids.forEach(rid => updateCard(rid, j.rooms[rid]));
+}
+
+// Kamera tasvirini alohida, tez-tez (1.2s) yangilash - miltillamasin
+function refreshPreviews() {
+    document.querySelectorAll('img[id^="prev-"]').forEach(img => {
+        const rid = img.id.slice(5);
+        const probe = new Image();
+        probe.onload = () => {
+            img.src = probe.src;
+            const np = document.getElementById('noprev-' + rid);
+            if (np) np.style.display = 'none';
+        };
+        probe.onerror = () => {
+            const np = document.getElementById('noprev-' + rid);
+            if (np) np.style.display = 'flex';
+        };
+        probe.src = '/api/agent/preview/' + rid + '?t=' + Date.now();
+    });
+}
+
+tick();
+setInterval(tick, 2000);
+setInterval(refreshPreviews, 1200);
+</script>
+{% endblock %}

@@ -97,6 +97,12 @@
                     {{ ls.teacher_name }}
                 </p>
                 {% endif %}
+                {% if ls.room_id and ls.room_id != room.home_room_id %}
+                <p class="mt-1 text-xs inline-flex items-center gap-1 text-amber-600">
+                    <i data-lucide="map-pin" class="w-3.5 h-3.5"></i>
+                    {{ ls.room_name or 'Boshqa xona' }}
+                </p>
+                {% endif %}
             </div>
             {% else %}
             <div class="text-center py-6 text-xs text-slate-300">Dars yo'q</div>
@@ -122,6 +128,7 @@ const WEEKDAY_OPTS = [
     {% endfor %}
 ];
 const TEACHERS = {{ teachers | tojson }};
+const ROOMS = {{ rooms | tojson }};
 
 function teacherField(val) {
     const opts = [{ value: '', label: "— O'qituvchi tanlanmagan —" }];
@@ -130,6 +137,16 @@ function teacherField(val) {
         label: t.full_name + (t.subject ? ' (' + t.subject + ')' : '')
     }));
     return { name: 'teacher_id', label: "Fan o'qituvchisi (ixtiyoriy)",
+             type: 'select', options: opts,
+             value: val != null ? String(val) : '' };
+}
+
+function roomField(val) {
+    // Bo'sh = uy xonasi (shu sinf). Boshqa fanlar (Informatika,
+    // jismoniy) boshqa xonada o'tilsa shu yerda tanlanadi.
+    const opts = [{ value: '', label: "— Uy xonasi (shu sinf) —" }];
+    ROOMS.forEach(r => opts.push({ value: String(r.id), label: r.name }));
+    return { name: 'room_id', label: 'O\'tiladigan xona',
              type: 'select', options: opts,
              value: val != null ? String(val) : '' };
 }
@@ -148,6 +165,7 @@ function lessonFields(d) {
         { name: 'subject', label: 'Fan (ixtiyoriy)', type: 'text',
           value: d.subject || '', placeholder: 'masalan: Matematika' },
         teacherField(d.teacher_id),
+        roomField(d.room_id),
     ];
 }
 
@@ -157,7 +175,8 @@ function addLesson(weekday) {
         await API.post('/api/classrooms/' + ROOM_ID + '/lessons', {
             weekday: Number(data.weekday), period: Number(data.period),
             start_time: data.start_time, end_time: data.end_time,
-            subject: data.subject || '', teacher_id: data.teacher_id || ''
+            subject: data.subject || '', teacher_id: data.teacher_id || '',
+            room_id: data.room_id || ''
         });
         Toast.ok('Dars qo\'shildi');
         setTimeout(() => location.reload(), 500);
@@ -169,7 +188,8 @@ function editLesson(l) {
         await API.put('/api/lessons/' + l.id, {
             weekday: Number(data.weekday), period: Number(data.period),
             start_time: data.start_time, end_time: data.end_time,
-            subject: data.subject || '', teacher_id: data.teacher_id || ''
+            subject: data.subject || '', teacher_id: data.teacher_id || '',
+            room_id: data.room_id || ''
         });
         Toast.ok('Saqlandi');
         setTimeout(() => location.reload(), 500);

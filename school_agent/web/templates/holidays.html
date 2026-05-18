@@ -1,0 +1,139 @@
+{% extends "base.html" %}
+{% block title %}Bayramlar · Maktab Agenti{% endblock %}
+
+{% block content %}
+<nav class="text-sm text-slate-500 mb-4 flex items-center gap-2">
+    <a href="{{ url_for('index') }}" class="hover:text-brand-600">Dashboard</a>
+    <i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
+    <span class="text-slate-700 font-medium">Bayramlar</span>
+</nav>
+
+<div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 mb-5">
+    <div class="flex items-center justify-between flex-wrap gap-4">
+        <div class="flex items-center gap-4">
+            <div class="w-14 h-14 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center">
+                <i data-lucide="calendar-off" class="w-7 h-7"></i>
+            </div>
+            <div>
+                <h2 class="text-2xl font-bold text-slate-900">Bayram / dam kunlari</h2>
+                <p class="mt-1 text-sm text-slate-500">
+                    Bu kunlarda agent <b>hech narsa yozmaydi</b> — dars
+                    jadvali bo'lsa ham kameralar ishlamaydi
+                </p>
+            </div>
+        </div>
+        <button onclick="addHoliday()"
+                class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-brand-600 text-white text-sm font-medium hover:bg-brand-700 shadow-sm transition">
+            <i data-lucide="plus" class="w-4 h-4"></i> Bayram qo'shish
+        </button>
+    </div>
+    <p class="mt-4 pt-4 border-t border-slate-100 text-xs inline-flex items-center gap-2"
+       id="today-state">
+        <i data-lucide="info" class="w-4 h-4 text-slate-400"></i>
+        <span class="text-slate-400">Bugun ({{ today }}) holati tekshirilmoqda...</span>
+    </p>
+</div>
+
+<div class="bg-white rounded-2xl shadow-sm border border-slate-200">
+    <div class="px-6 py-4 border-b border-slate-200">
+        <h3 class="font-semibold text-slate-900 inline-flex items-center gap-2">
+            <i data-lucide="calendar-x" class="w-5 h-5"></i> Belgilangan kunlar
+            <span class="text-xs font-normal text-slate-400">({{ holidays|length }})</span>
+        </h3>
+    </div>
+    {% if holidays %}
+    <table class="w-full text-sm">
+        <thead>
+            <tr class="bg-slate-50 text-slate-500 text-left text-xs uppercase tracking-wide">
+                <th class="px-6 py-3 font-semibold w-12">#</th>
+                <th class="px-6 py-3 font-semibold">Nomi</th>
+                <th class="px-6 py-3 font-semibold">Sana(lar)</th>
+                <th class="px-6 py-3 font-semibold text-right">Amal</th>
+            </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+            {% for h in holidays %}
+            <tr class="hover:bg-amber-50/40 transition">
+                <td class="px-6 py-4 text-slate-400">{{ loop.index }}</td>
+                <td class="px-6 py-4 font-medium text-slate-800">
+                    {{ h.name or 'Dam olish' }}
+                </td>
+                <td class="px-6 py-4 text-slate-600">
+                    {% if h.start_date == h.end_date %}
+                        {{ h.start_date }}
+                    {% else %}
+                        {{ h.start_date }} → {{ h.end_date }}
+                    {% endif %}
+                </td>
+                <td class="px-6 py-4 text-right">
+                    <button onclick="delHoliday({{ h.id }}, '{{ h.name or h.start_date }}')"
+                            class="p-1.5 rounded-lg hover:bg-red-100 text-red-500" title="O'chirish">
+                        <i data-lucide="trash-2" class="w-4 h-4"></i>
+                    </button>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <div class="px-6 py-12 text-center">
+        <i data-lucide="calendar-check" class="w-12 h-12 mx-auto mb-3 text-slate-300"></i>
+        <p class="text-sm text-slate-500 mb-4">Bayram belgilanmagan — har kun dars jadvali bo'yicha ishlaydi</p>
+        <button onclick="addHoliday()"
+                class="inline-flex items-center gap-2 px-4 py-2 text-sm rounded-lg bg-brand-600 text-white hover:bg-brand-700 transition">
+            <i data-lucide="plus" class="w-4 h-4"></i> Birinchi bayramni qo'shish
+        </button>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const TODAY = "{{ today }}";
+
+function holidayFields() {
+    return [
+        { name: 'name', label: 'Nomi', type: 'text', value: '',
+          placeholder: 'masalan: Navro\'z / Yozgi ta\'til' },
+        { name: 'start_date', label: 'Boshlanish sanasi', type: 'date',
+          value: TODAY },
+        { name: 'end_date', label: 'Tugash sanasi (bir kun bo\'lsa - bo\'sh)',
+          type: 'date', value: '' },
+    ];
+}
+function addHoliday() {
+    Modal.open('Yangi bayram / dam kuni', holidayFields(), async (d) => {
+        await API.post('/api/holidays', {
+            name: d.name || '', start_date: d.start_date,
+            end_date: d.end_date || ''
+        });
+        Toast.ok('Bayram qo\'shildi');
+        setTimeout(() => location.reload(), 500);
+    }, ['name', 'end_date']);
+}
+async function delHoliday(id, label) {
+    if (!confirm('"' + label + '" o\'chirilsinmi?')) return;
+    await API.del('/api/holidays/' + id);
+    Toast.ok('O\'chirildi');
+    setTimeout(() => location.reload(), 500);
+}
+
+// Bugun bayrammi - holatini ko'rsatish
+fetch('/api/holidays/check', { cache: 'no-store' })
+    .then(r => r.json()).then(j => {
+        const el = document.getElementById('today-state');
+        if (!j || !j.data) return;
+        if (j.data.holiday) {
+            el.innerHTML = '<i data-lucide="calendar-off" class="w-4 h-4 text-amber-600"></i>' +
+                '<span class="text-amber-700 font-medium">Bugun (' + TODAY +
+                ') — BAYRAM. Agent bugun hech narsa yozmaydi.</span>';
+        } else {
+            el.innerHTML = '<i data-lucide="calendar-check" class="w-4 h-4 text-emerald-600"></i>' +
+                '<span class="text-emerald-700">Bugun (' + TODAY +
+                ') — oddiy kun. Dars jadvali bo\'yicha ishlaydi.</span>';
+        }
+        if (window.lucide && lucide.createIcons) lucide.createIcons();
+    }).catch(() => {});
+</script>
+{% endblock %}

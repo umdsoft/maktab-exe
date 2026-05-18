@@ -28,6 +28,7 @@ Author: Xorazm viloyati Raqamlashtirish bo'limi
 Version: 1.0.0
 """
 
+import sys
 import time
 import threading
 from typing import Optional, Callable
@@ -216,14 +217,21 @@ class CameraConnector:
         self._set_state(ConnectionState.CONNECTING)
 
         try:
-            # OpenCV VideoCapture yaratish (FFMPEG backend, TCP transport)
-            self._capture = cv2.VideoCapture(
-                self.config.rtsp,
-                cv2.CAP_FFMPEG
-            )
-
-            # TCP transport sozlash (UDP emas - kadr yo'qotmaslik uchun)
-            self._capture.set(cv2.CAP_PROP_BUFFERSIZE, 3)
+            src = str(self.config.rtsp).strip()
+            if src.isdigit():
+                # USB/web-kamera (indeks: "0", "1"). RTSP emas.
+                # Windows: DSHOW barqaror (MSMF sekin/qora kadr).
+                idx = int(src)
+                if sys.platform == "win32":
+                    self._capture = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
+                    if not self._capture.isOpened():
+                        self._capture = cv2.VideoCapture(idx)
+                else:
+                    self._capture = cv2.VideoCapture(idx)
+            else:
+                # RTSP (yoki video fayl) - FFMPEG backend, TCP buffer
+                self._capture = cv2.VideoCapture(src, cv2.CAP_FFMPEG)
+                self._capture.set(cv2.CAP_PROP_BUFFERSIZE, 3)
 
             # Ulanish tekshirish
             if not self._capture.isOpened():

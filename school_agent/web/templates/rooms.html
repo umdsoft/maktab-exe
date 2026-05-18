@@ -1,0 +1,184 @@
+{% extends "base.html" %}
+{% block title %}Xonalar · Maktab Agenti{% endblock %}
+
+{% block content %}
+<nav class="text-sm text-slate-500 mb-4 flex items-center gap-2">
+    <a href="{{ url_for('index') }}" class="hover:text-brand-600">Dashboard</a>
+    <i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
+    <span class="text-slate-700 font-medium">Xonalar</span>
+</nav>
+
+<div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 mb-5">
+    <div class="flex items-center justify-between flex-wrap gap-4">
+        <div class="flex items-center gap-4">
+            <div class="w-14 h-14 rounded-2xl bg-violet-50 text-violet-600 flex items-center justify-center">
+                <i data-lucide="door-open" class="w-7 h-7"></i>
+            </div>
+            <div>
+                <h2 class="text-2xl font-bold text-slate-900">Fizik xonalar</h2>
+                <p class="mt-1 text-sm text-slate-500">
+                    Kamera o'rnatilgan joylar. Sinf'dan alohida —
+                    Informatika, sport zal kabi maxsus xonalar shu yerda.
+                </p>
+            </div>
+        </div>
+        <button onclick="addRoom()"
+                class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-brand-600 text-white text-sm font-medium hover:bg-brand-700 shadow-sm transition">
+            <i data-lucide="plus" class="w-4 h-4"></i> Xona qo'shish
+        </button>
+    </div>
+    <p class="mt-4 pt-4 border-t border-slate-100 text-xs text-slate-400 inline-flex items-center gap-2">
+        <i data-lucide="info" class="w-4 h-4"></i>
+        Har sinf yaratilganda unga avtomatik uy xonasi ochiladi. Bu yerda
+        maxsus xonalarni qo'shing va dars jadvalida tanlang.
+    </p>
+</div>
+
+<div class="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
+    {% for r in rooms %}
+    <div class="bg-white rounded-2xl shadow-sm border border-slate-200 flex flex-col">
+        <div class="px-5 py-4 border-b border-slate-200 flex items-start justify-between">
+            <div>
+                <h3 class="font-semibold text-slate-900">{{ r.name }}</h3>
+                <p class="text-xs text-slate-400 mt-0.5">
+                    {% if r.building %}{{ r.building }} · {% endif %}{{ r.floor }}-qavat
+                    · {{ r.camera_count }} kamera
+                </p>
+            </div>
+            <div class="flex gap-0.5">
+                <button onclick='editRoom({{ r.to_dict()|tojson }})'
+                        class="p-1.5 rounded-lg hover:bg-slate-200 text-slate-500" title="Tahrirlash">
+                    <i data-lucide="square-pen" class="w-4 h-4"></i>
+                </button>
+                <button onclick="deleteRoom({{ r.id }}, '{{ r.name }}')"
+                        class="p-1.5 rounded-lg hover:bg-red-100 text-red-500" title="O'chirish">
+                    <i data-lucide="trash-2" class="w-4 h-4"></i>
+                </button>
+            </div>
+        </div>
+        <div class="p-4 space-y-2 flex-1">
+            {% for cam in cams_by_room[r.id] %}
+            <div class="border border-slate-200 rounded-xl p-3 flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2.5 min-w-0">
+                    <div class="w-8 h-8 rounded-lg bg-violet-50 text-violet-600 flex items-center justify-center shrink-0">
+                        <i data-lucide="cctv" class="w-4 h-4"></i>
+                    </div>
+                    <div class="min-w-0">
+                        <p class="text-sm font-medium text-slate-800 truncate">{{ cam.name }}</p>
+                        <p class="text-xs text-slate-400 truncate font-mono">{{ cam.rtsp }}</p>
+                    </div>
+                </div>
+                <div class="flex gap-0.5 shrink-0">
+                    <button onclick="VideoModal.open({{ cam.id }}, '{{ cam.name }}')"
+                            class="p-1.5 rounded-lg hover:bg-slate-200 text-slate-600" title="Jonli">
+                        <i data-lucide="play" class="w-4 h-4"></i>
+                    </button>
+                    <button onclick='editCamera({{ cam.to_dict()|tojson }})'
+                            class="p-1.5 rounded-lg hover:bg-slate-200 text-slate-500" title="Tahrirlash">
+                        <i data-lucide="square-pen" class="w-4 h-4"></i>
+                    </button>
+                    <button onclick="deleteCamera({{ cam.id }}, '{{ cam.name }}')"
+                            class="p-1.5 rounded-lg hover:bg-red-100 text-red-500" title="O'chirish">
+                        <i data-lucide="trash-2" class="w-4 h-4"></i>
+                    </button>
+                </div>
+            </div>
+            {% else %}
+            <div class="text-center py-4 text-xs text-slate-300">Kamera yo'q</div>
+            {% endfor %}
+        </div>
+        <div class="px-4 pb-4">
+            <button onclick="addCamera({{ r.id }})"
+                    class="w-full text-xs py-2 rounded-lg border border-dashed border-slate-300 text-slate-400 hover:border-brand-400 hover:text-brand-600 transition">
+                + Kamera
+            </button>
+        </div>
+    </div>
+    {% else %}
+    <div class="col-span-full bg-white rounded-2xl border border-slate-200 px-6 py-12 text-center">
+        <i data-lucide="door-closed" class="w-12 h-12 mx-auto mb-3 text-slate-300"></i>
+        <p class="text-sm text-slate-500 mb-4">Xona yo'q</p>
+        <button onclick="addRoom()"
+                class="inline-flex items-center gap-2 px-4 py-2 text-sm rounded-lg bg-brand-600 text-white hover:bg-brand-700 transition">
+            <i data-lucide="plus" class="w-4 h-4"></i> Birinchi xonani qo'shish
+        </button>
+    </div>
+    {% endfor %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function roomFields(d) {
+    d = d || {};
+    return [
+        { name: 'name', label: 'Xona nomi', type: 'text', value: d.name || '',
+          placeholder: 'masalan: Informatika xonasi' },
+        { name: 'building', label: 'Bino (ixtiyoriy)', type: 'text',
+          value: d.building || '' },
+        { name: 'floor', label: 'Qavat', type: 'number',
+          value: d.floor || 1, min: 1, max: 20 },
+    ];
+}
+function addRoom() {
+    Modal.open('Yangi xona', roomFields(), async (data) => {
+        await API.post('/api/rooms', {
+            name: data.name, building: data.building || '',
+            floor: Number(data.floor) || 1
+        });
+        Toast.ok('Xona qo\'shildi');
+        setTimeout(() => location.reload(), 500);
+    }, ['building']);
+}
+function editRoom(r) {
+    Modal.open('Xonani tahrirlash', roomFields(r), async (data) => {
+        await API.put('/api/rooms/' + r.id, {
+            name: data.name, building: data.building || '',
+            floor: Number(data.floor) || 1
+        });
+        Toast.ok('Saqlandi');
+        setTimeout(() => location.reload(), 500);
+    }, ['building']);
+}
+async function deleteRoom(id, name) {
+    if (!confirm('"' + name + '" xonasi o\'chirilsinmi?')) return;
+    try {
+        await API.del('/api/rooms/' + id);
+        Toast.ok('O\'chirildi');
+        setTimeout(() => location.reload(), 500);
+    } catch (e) {
+        Toast.err('O\'chirib bo\'lmadi: sinf/dars/kamera bog\'langan');
+    }
+}
+
+function cameraFields(d) {
+    d = d || {};
+    return [
+        { name: 'name', label: 'Kamera nomi', type: 'text',
+          value: d.name || '', placeholder: 'masalan: Old kamera' },
+        { name: 'rtsp', label: 'RTSP manzil', type: 'text',
+          value: d.rtsp || '', placeholder: 'rtsp://user:pass@ip:554/stream' },
+    ];
+}
+function addCamera(roomId) {
+    Modal.open('Yangi kamera', cameraFields(), async (data) => {
+        await API.post('/api/rooms/' + roomId + '/cameras', data);
+        Toast.ok('Kamera qo\'shildi');
+        setTimeout(() => location.reload(), 500);
+    });
+}
+function editCamera(c) {
+    Modal.open('Kamerani tahrirlash', cameraFields(c), async (data) => {
+        await API.put('/api/cameras/' + c.id, data);
+        Toast.ok('Saqlandi');
+        setTimeout(() => location.reload(), 500);
+    });
+}
+async function deleteCamera(id, name) {
+    if (!confirm('"' + name + '" kamerasi o\'chirilsinmi?')) return;
+    await API.del('/api/cameras/' + id);
+    Toast.ok('O\'chirildi');
+    setTimeout(() => location.reload(), 500);
+}
+</script>
+{% endblock %}

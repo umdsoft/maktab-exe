@@ -90,37 +90,45 @@ class TestClassroomCRUD:
 
 class TestCameraCRUD:
 
+    # Kamera SINF emas, sinfning uy XONASIga (home_room_id) bog'lanadi
+
     def test_add_camera_counts(self, repo):
         cid = repo.add_classroom("7-A")
-        cam_id = repo.add_camera(cid, "Old", "rtsp://x")
+        rid = repo.get_classroom(cid).home_room_id
+        cam_id = repo.add_camera(rid, "Old", "rtsp://x")
         assert cam_id > 0
 
         room = repo.get_classroom(cid)
-        assert room.camera_count == 1
+        assert room.camera_count == 1  # home_room bo'yicha sanaladi
 
     def test_list_cameras(self, repo):
         cid = repo.add_classroom("7-A")
-        repo.add_camera(cid, "A", "rtsp://a")
-        repo.add_camera(cid, "B", "rtsp://b")
-        cams = repo.list_cameras(cid)
+        rid = repo.get_classroom(cid).home_room_id
+        repo.add_camera(rid, "A", "rtsp://a")
+        repo.add_camera(rid, "B", "rtsp://b")
+        cams = repo.list_cameras(rid)
         assert len(cams) == 2
         assert all(isinstance(c, Camera) for c in cams)
+        assert all(c.room_id == rid for c in cams)
 
     def test_update_delete_camera(self, repo):
         cid = repo.add_classroom("7-A")
-        cam_id = repo.add_camera(cid, "Old", "rtsp://x")
+        rid = repo.get_classroom(cid).home_room_id
+        cam_id = repo.add_camera(rid, "Old", "rtsp://x")
         assert repo.update_camera(cam_id, "New", "rtsp://y") is True
-        assert repo.list_cameras(cid)[0].name == "New"
+        assert repo.list_cameras(rid)[0].name == "New"
         assert repo.delete_camera(cam_id) is True
-        assert repo.list_cameras(cid) == []
+        assert repo.list_cameras(rid) == []
 
     def test_get_camera(self, repo):
         cid = repo.add_classroom("7-A")
-        cam_id = repo.add_camera(cid, "Old", "rtsp://x")
+        rid = repo.get_classroom(cid).home_room_id
+        cam_id = repo.add_camera(rid, "Old", "rtsp://x")
         cam = repo.get_camera(cam_id)
         assert cam is not None
         assert cam.id == cam_id
         assert cam.rtsp == "rtsp://x"
+        assert cam.room_id == rid
 
     def test_get_camera_missing(self, repo):
         assert repo.get_camera(9999) is None
@@ -825,15 +833,24 @@ class TestStudentPhoto:
 
 class TestCascade:
 
-    def test_delete_classroom_cascades(self, repo):
+    def test_delete_classroom_cascades_students(self, repo):
         cid = repo.add_classroom("7-A")
-        repo.add_camera(cid, "Cam", "rtsp://x")
         repo.add_student(cid, "Ali")
 
         assert repo.delete_classroom(cid) is True
-        # Kamera va o'quvchilar ham o'chgan bo'lishi kerak
-        assert repo.list_cameras(cid) == []
+        # O'quvchilar cascade o'chadi (FK classrooms)
         assert repo.list_students(cid) == []
+
+    def test_delete_classroom_keeps_room_and_cameras(self, repo):
+        # Xona SINF'dan ALOHIDA - sinf o'chsa ham xona/kamera qoladi
+        # (yil almashinuvi: kogorta o'zgaradi, fizik xona turaveradi)
+        cid = repo.add_classroom("7-A")
+        rid = repo.get_classroom(cid).home_room_id
+        repo.add_camera(rid, "Cam", "rtsp://x")
+
+        assert repo.delete_classroom(cid) is True
+        assert repo.get_room(rid) is not None
+        assert len(repo.list_cameras(rid)) == 1
 
 
 # =====================================================
@@ -870,12 +887,14 @@ class TestSettingsAndStats:
 
     def test_stats_aggregate(self, repo):
         cid = repo.add_classroom("7-A")
-        repo.add_camera(cid, "C", "rtsp://x")
+        rid = repo.get_classroom(cid).home_room_id
+        repo.add_camera(rid, "C", "rtsp://x")
         sid = repo.add_student(cid, "Ali")
         repo.set_student_flags(sid, has_photo=True, has_vector=True)
 
         st = repo.get_stats()
         assert st["classrooms"] == 1
+        assert st["rooms"] == 1  # sinf uchun avto uy xonasi
         assert st["cameras"] == 1
         assert st["students"] == 1
         assert st["students_with_vector"] == 1

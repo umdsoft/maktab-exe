@@ -38,6 +38,10 @@ from config.config_manager import QualityConfig
 from detection.face_detector import FaceDetection
 from utils.logger import get_logger
 
+# Blur o'lchashdan oldin yuz shu kanonik o'lchamga keltiriladi
+# (rezolyutsiyadan mustaqillik uchun). SFace kirishi bilan bir xil.
+_BLUR_CANON_SIZE = 112
+
 
 class RejectReason(Enum):
     """Yuz tashlanish sabablari."""
@@ -219,8 +223,18 @@ class QualityFilter:
         else:
             gray = face_roi
 
-        # Laplacian variance hisoblash
-        blur_score = self._calculate_laplacian_variance(gray)
+        # MUHIM: Laplacian variance yuz O'LCHAMIGA bog'liq. Sobit
+        # chegara turli masofadagi (yaqin=400px, uzoq=80px) yuzlarda
+        # ishlamaydi - real kalibratsiya buni tasdiqladi. Shuning
+        # uchun yuzni KANONIK 112x112 ga keltirib, keyin o'lchaymiz
+        # -> chegara rezolyutsiyadan MUSTAQIL bo'ladi.
+        canon = cv2.resize(
+            gray, (_BLUR_CANON_SIZE, _BLUR_CANON_SIZE),
+            interpolation=cv2.INTER_AREA,
+        )
+
+        # Laplacian variance hisoblash (kanonik o'lchamda)
+        blur_score = self._calculate_laplacian_variance(canon)
 
         # max_blur - bu minimal qabul qilinadigan variance
         # Katta variance = aniqroq tasvir

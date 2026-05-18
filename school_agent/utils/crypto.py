@@ -114,7 +114,7 @@ class CryptoManager:
 
         except Exception as e:
             self.logger.error(f"Kalit inicializatsiya xatosi: {e}")
-            raise RuntimeError(f"Shifrlash kaliti yaratilmadi: {e}")
+            raise RuntimeError(f"Shifrlash kaliti yaratilmadi: {e}") from e
 
     def _generate_key(self) -> bytes:
         """

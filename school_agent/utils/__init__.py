@@ -32,6 +32,8 @@ from .decorators import (
     OperationResult
 )
 from .file_manager import FileManager, get_file_manager, FileInfo
+from .resource import resource_path
+from .auth import get_admin_password, verify_admin_password
 from .db_base import BaseRepository, QueryResult, CRUDMixin
 from .async_helper import (
     run_async,
@@ -62,6 +64,13 @@ __all__ = [
     "FileManager",
     "get_file_manager",
     "FileInfo",
+
+    # Resource (dev / EXE yo'l)
+    "resource_path",
+
+    # Auth (markazlashtirilgan admin parol)
+    "get_admin_password",
+    "verify_admin_password",
 
     # Database
     "BaseRepository",

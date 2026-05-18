@@ -45,9 +45,8 @@ venv\Scripts\activate
 # Bog'liqliklarni o'rnatish
 pip install -r requirements.txt
 
-# ONNX modellarni yuklash (assets/models/ papkasiga)
-# - face_detection_yunet_2023mar.onnx
-# - face_recognition_sface_2021dec.onnx
+# ONNX modellarni tayyorlash (OpenCV Zoo dan yuklaydi)
+python download_models.py
 ```
 
 ### Ishga tushirish
@@ -137,7 +136,29 @@ school_agent/
 }
 ```
 
+## Modellarni tayyorlash
+
+ONNX modellari **o'qitilmaydi** — OpenCV Zoo'dan tayyor holda olinadi va
+Git repozitoriyga qo'shilmaydi (`.gitignore`: `assets/models/*.onnx`).
+Har build dan **oldin** quyidagini ishga tushiring:
+
+```bash
+python download_models.py
+```
+
+| Model | Vazifa | Hajm | Tekshiruv |
+|-------|--------|------|-----------|
+| `face_detection_yunet_2023mar.onnx` | Yuz topish | ~230 KB | SHA-256 (majburiy) |
+| `face_recognition_sface_2021dec.onnx` | Yuz tanish | ~37 MB | Hajm |
+
+Skript: fayl mavjud va to'g'ri bo'lsa qayta yuklamaydi; YuNet SHA-256 mos
+kelmasa aniq xato bilan `exit(1)`. Modellar `agent.spec` orqali EXE ichiga
+qadoqlanadi — maktab kompyuterida internet talab qilinmaydi.
+
 ## EXE Qurish
+
+> **Avval modellarni tayyorlang** (yuqoriga qarang) yoki `python build.py`
+> ishlating — u `download_models.py` ni avtomatik chaqiradi.
 
 ### 1. PyInstaller bilan
 

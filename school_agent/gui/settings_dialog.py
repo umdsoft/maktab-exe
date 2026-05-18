@@ -25,6 +25,7 @@ from pathlib import Path
 from gui.camera_manager import CameraManager
 from gui.classroom_manager import ClassroomManager
 from gui.student_manager import StudentManager
+from utils.auth import verify_admin_password
 from utils.logger import get_logger
 
 
@@ -61,8 +62,8 @@ class SettingsDialog:
     MIN_WIDTH = 700
     MIN_HEIGHT = 500
 
-    # Admin parol (real loyihada config'dan o'qiladi)
-    ADMIN_PASSWORD = "admin123"
+    # Admin parol markazlashtirilgan: utils/auth.py
+    # (AGENT_ADMIN_PASSWORD env var, constant-time tekshiruv)
 
     def __init__(self, parent: Optional[tk.Tk] = None, config_manager=None):
         """
@@ -121,7 +122,7 @@ class SettingsDialog:
 
         root.destroy()
 
-        if password == self.ADMIN_PASSWORD:
+        if verify_admin_password(password):
             self._authenticated = True
             return True
         elif password is not None:

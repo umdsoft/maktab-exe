@@ -43,7 +43,11 @@
                 </a>
                 <a href="{{ url_for('classrooms') }}"
                    class="px-4 py-2 rounded-lg hover:bg-white/10 transition {% if request.endpoint in ('classrooms', 'classroom_detail') %}bg-white/15 font-medium{% endif %}">
-                   Sinfxonalar
+                   Sinflar
+                </a>
+                <a href="{{ url_for('rooms_page') }}"
+                   class="px-4 py-2 rounded-lg hover:bg-white/10 transition {% if request.endpoint == 'rooms_page' %}bg-white/15 font-medium{% endif %}">
+                   Xonalar
                 </a>
                 <a href="{{ url_for('teachers') }}"
                    class="px-4 py-2 rounded-lg hover:bg-white/10 transition {% if request.endpoint == 'teachers' %}bg-white/15 font-medium{% endif %}">
@@ -52,6 +56,14 @@
                 <a href="{{ url_for('schedules') }}"
                    class="px-4 py-2 rounded-lg hover:bg-white/10 transition {% if request.endpoint in ('schedules', 'classroom_schedule') %}bg-white/15 font-medium{% endif %}">
                    Dars jadvali
+                </a>
+                <a href="{{ url_for('holidays_page') }}"
+                   class="px-4 py-2 rounded-lg hover:bg-white/10 transition {% if request.endpoint == 'holidays_page' %}bg-white/15 font-medium{% endif %}">
+                   Bayramlar
+                </a>
+                <a href="{{ url_for('monitoring_page') }}"
+                   class="px-4 py-2 rounded-lg hover:bg-white/10 transition {% if request.endpoint == 'monitoring_page' %}bg-white/15 font-medium{% endif %}">
+                   Kuzatuv
                 </a>
             </nav>
         </div>

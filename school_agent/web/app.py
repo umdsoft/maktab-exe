@@ -101,10 +101,22 @@ def _mjpeg_generator(rtsp: str):
     Yields:
         bytes: multipart JPEG kadr bo'laklari
     """
+    import sys
     import cv2  # lazy import - testlar uchun og'ir bo'lmasin
 
-    cap = cv2.VideoCapture(rtsp, cv2.CAP_FFMPEG)
-    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    src = str(rtsp).strip()
+    if src.isdigit():
+        # USB/web-kamera (indeks). FFMPEG bilan ochilmaydi.
+        idx = int(src)
+        if sys.platform == "win32":
+            cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
+            if not cap.isOpened():
+                cap = cv2.VideoCapture(idx)
+        else:
+            cap = cv2.VideoCapture(idx)
+    else:
+        cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
     try:
         if not cap.isOpened():
@@ -173,11 +185,11 @@ def _try_generate_vector(image_path: Path, person_id: str) -> bool:
         if not faces:
             return False
 
-        x, y, w, h = faces[0].bbox
-        crop = img[max(0, y):y + h, max(0, x):x + w]
-
+        # Eng katta yuz + alignCrop (runtime bilan AYNAN bir xil yo'l -
+        # aks holda enrollment vs webcam embedding'lari mos kelmaydi)
+        f = max(faces, key=lambda fc: fc.bbox[2] * fc.bbox[3])
         sf = OfflineSFace(str(sface))
-        embedding = sf.get_embedding(crop)
+        embedding = sf.embed_face(img, f.bbox, f.landmarks, f.confidence)
 
         db = LocalDatabase(str(_DATA_DIR / "local_vectors.db"))
         ok = db.upsert(person_id, embedding)
@@ -263,7 +275,9 @@ def create_app(db_path: str = _DEFAULT_DB) -> Flask:
         except ValueError:
             sel_date = date.today().isoformat()
 
-        cameras = repo.list_cameras(cid)
+        # Kameralar SINF emas, sinfning uy XONASIga bog'langan
+        cameras = (repo.list_cameras(room.home_room_id)
+                   if room.home_room_id else [])
         students = repo.list_students(cid, sel_date)
         attendance = repo.get_attendance_summary(cid, sel_date)
         district = repo.get_settings().get("district", "")
@@ -306,6 +320,18 @@ def create_app(db_path: str = _DEFAULT_DB) -> Flask:
             by_day=by_day,
             lesson_count=len(lessons),
             teachers=[t.to_dict() for t in repo.list_teachers()],
+            rooms=[r.to_dict() for r in repo.list_rooms()],
+        )
+
+    @app.route("/rooms")
+    def rooms_page():
+        """Fizik xonalar boshqaruvi (sinf'dan alohida)."""
+        rooms = repo.list_rooms()
+        cams_by_room = {r.id: repo.list_cameras(r.id) for r in rooms}
+        return render_template(
+            "rooms.html",
+            rooms=rooms,
+            cams_by_room=cams_by_room,
         )
 
     @app.route("/student/<int:sid>")
@@ -432,7 +458,7 @@ def create_app(db_path: str = _DEFAULT_DB) -> Flask:
         lid = repo.add_lesson(
             cid, int(b["weekday"]), int(b["period"]),
             b["start_time"], b["end_time"], b.get("subject", ""),
-            b.get("teacher_id"),
+            b.get("teacher_id"), b.get("room_id"),
         )
         if lid < 0:
             return _json_err("Dars qo'shilmadi", 500)
@@ -445,7 +471,7 @@ def create_app(db_path: str = _DEFAULT_DB) -> Flask:
         ok = repo.update_lesson(
             lid, int(b["weekday"]), int(b["period"]),
             b["start_time"], b["end_time"], b.get("subject", ""),
-            b.get("teacher_id"),
+            b.get("teacher_id"), b.get("room_id"),
         )
         return _json_ok() if ok else _json_err("Topilmadi", 404)
 
@@ -487,10 +513,26 @@ def create_app(db_path: str = _DEFAULT_DB) -> Flask:
     @app.post("/api/classrooms/<int:cid>/cameras")
     @_require_json_fields("name", "rtsp")
     def api_add_camera(cid: int):
-        if repo.get_classroom(cid) is None:
-            return _json_err("Sinfxona topilmadi", 404)
+        # Kamera SINF emas, XONAGA bog'lanadi - sinfning uy xonasiga
+        room = repo.get_classroom(cid)
+        if room is None:
+            return _json_err("Sinf topilmadi", 404)
+        if not room.home_room_id:
+            return _json_err("Sinfning uy xonasi yo'q", 400)
         b = request.get_json()
-        camera_id = repo.add_camera(cid, b["name"], b["rtsp"])
+        camera_id = repo.add_camera(room.home_room_id, b["name"], b["rtsp"])
+        if camera_id < 0:
+            return _json_err("Kamera qo'shilmadi", 500)
+        return _json_ok({"id": camera_id})
+
+    @app.post("/api/rooms/<int:rid>/cameras")
+    @_require_json_fields("name", "rtsp")
+    def api_add_room_camera(rid: int):
+        """Maxsus xonaga (Informatika/sport) kamera qo'shish."""
+        if repo.get_room(rid) is None:
+            return _json_err("Xona topilmadi", 404)
+        b = request.get_json()
+        camera_id = repo.add_camera(rid, b["name"], b["rtsp"])
         if camera_id < 0:
             return _json_err("Kamera qo'shilmadi", 500)
         return _json_ok({"id": camera_id})
@@ -517,6 +559,176 @@ def create_app(db_path: str = _DEFAULT_DB) -> Flask:
             _mjpeg_generator(cam.rtsp),
             mimetype="multipart/x-mixed-replace; boundary=frame",
         )
+
+    # =================================================
+    # REST API - Xona (rooms) - SINF dan ALOHIDA
+    # =================================================
+
+    @app.get("/api/rooms")
+    def api_list_rooms():
+        return _json_ok([r.to_dict() for r in repo.list_rooms()])
+
+    @app.post("/api/rooms")
+    @_require_json_fields("name")
+    def api_add_room():
+        b = request.get_json()
+        rid = repo.add_room(
+            b["name"], b.get("building", ""), int(b.get("floor", 1))
+        )
+        if rid < 0:
+            return _json_err("Xona qo'shilmadi", 500)
+        logger.info(f"Xona qo'shildi: {b['name']} (id={rid})")
+        return _json_ok({"id": rid})
+
+    @app.put("/api/rooms/<int:rid>")
+    @_require_json_fields("name")
+    def api_update_room(rid: int):
+        b = request.get_json()
+        ok = repo.update_room(
+            rid, b["name"], b.get("building", ""), int(b.get("floor", 1))
+        )
+        return _json_ok() if ok else _json_err("Topilmadi", 404)
+
+    @app.delete("/api/rooms/<int:rid>")
+    def api_delete_room(rid: int):
+        ok = repo.delete_room(rid)
+        if not ok:
+            return _json_err(
+                "O'chirilmadi: xonaga sinf/dars/kamera bog'langan", 409
+            )
+        return _json_ok()
+
+    # =================================================
+    # REST API + sahifa - Bayram / dam olish kunlari
+    # =================================================
+
+    @app.route("/holidays")
+    def holidays_page():
+        """Bayram/dam kunlari boshqaruvi (bu kunlar agent ishlamaydi)."""
+        return render_template(
+            "holidays.html",
+            holidays=[h.to_dict() for h in repo.list_holidays()],
+            today=date.today().isoformat(),
+        )
+
+    @app.get("/api/holidays")
+    def api_list_holidays():
+        return _json_ok([h.to_dict() for h in repo.list_holidays()])
+
+    @app.post("/api/holidays")
+    @_require_json_fields("start_date")
+    def api_add_holiday():
+        b = request.get_json()
+        hid = repo.add_holiday(
+            b["start_date"], b.get("end_date", ""), b.get("name", "")
+        )
+        if hid < 0:
+            return _json_err("Qo'shilmadi (sana noto'g'ri?)", 400)
+        logger.info(f"Bayram qo'shildi: {b.get('name', '')} (id={hid})")
+        return _json_ok({"id": hid})
+
+    @app.delete("/api/holidays/<int:hid>")
+    def api_delete_holiday(hid: int):
+        ok = repo.delete_holiday(hid)
+        return _json_ok() if ok else _json_err("Topilmadi", 404)
+
+    @app.get("/api/holidays/check")
+    def api_holiday_check():
+        """Berilgan kun (?date=) bayrammi (default - bugun)."""
+        d = (request.args.get("date") or "").strip() or None
+        return _json_ok({"holiday": repo.is_holiday(d)})
+
+    # =================================================
+    # REST API - Davomat (real-vaqt polling uchun)
+    # =================================================
+
+    @app.get("/api/classrooms/<int:cid>/attendance")
+    def api_classroom_attendance(cid: int):
+        """
+        Sinf davomati snapshot'i (sahifa real-vaqt yangilanishi uchun).
+
+        Kamera avtomatik belgilagach foydalanuvchi sahifani qayta
+        yuklamasdan ko'rsin - JS shu endpointni davriy so'raydi.
+        """
+        if repo.get_classroom(cid) is None:
+            return _json_err("Sinf topilmadi", 404)
+        sel = (request.args.get("date") or "").strip()
+        try:
+            sel = datetime.strptime(sel, "%Y-%m-%d").strftime("%Y-%m-%d")
+        except ValueError:
+            sel = date.today().isoformat()
+        students = repo.list_students(cid, sel)
+        return _json_ok({
+            "date": sel,
+            "summary": repo.get_attendance_summary(cid, sel),
+            "students": [
+                {"id": s.id, "attendance": s.attendance} for s in students
+            ],
+        })
+
+    # =================================================
+    # JONLI KUZATUV - davomat agenti holati
+    # =================================================
+
+    # ABSOLYUT yo'l: send_file nisbiy yo'lni Flask root_path (web/) ga
+    # nisbatan hal qiladi -> noto'g'ri. resolve() bilan absolyut.
+    _data_dir = Path(db_path).resolve().parent
+    _status_file = _data_dir / "agent_status.json"
+
+    @app.get("/api/agent/status")
+    def api_agent_status():
+        """
+        Davomat agenti jonli holati (alohida jarayon -> fayl orqali).
+
+        agent_status.json ni o'qiydi. updated_at 15s dan eski yoki
+        fayl yo'q -> agent ishlamayapti deb hisoblanadi.
+        """
+        import json as _json
+        import time as _time
+        if not _status_file.exists():
+            return _json_ok({"alive": False, "reason": "status fayl yo'q"})
+        try:
+            raw = _status_file.read_text(encoding="utf-8")
+            data = _json.loads(raw)
+        except (OSError, ValueError) as e:
+            return _json_ok({"alive": False, "reason": f"o'qilmadi: {e}"})
+
+        upd = data.get("updated_at")
+        age = None
+        alive = False
+        if upd:
+            try:
+                ts = datetime.fromisoformat(upd).timestamp()
+                age = max(0.0, _time.time() - ts)
+                alive = age <= 15.0
+            except ValueError:
+                pass
+        data["alive"] = alive
+        data["age_sec"] = round(age, 1) if age is not None else None
+        return _json_ok(data)
+
+    _preview_dir = _data_dir / "preview"
+
+    @app.get("/api/agent/preview/<int:rid>")
+    def api_agent_preview(rid: int):
+        """
+        Agent ko'rgan oxirgi kadr (yuz ramkalari bilan).
+
+        Bitta USB webcam'ni faqat agent ochadi - shuning uchun web
+        ikkinchi marta ocholmaydi. Agent JPEG snapshot yozadi, biz
+        shuni beramiz (RTSP'da ham, webcam'da ham, konfliktsiz).
+        """
+        p = _preview_dir / f"room_{rid}.jpg"
+        if not p.exists():
+            abort(404)
+        resp = send_file(str(p), mimetype="image/jpeg")
+        resp.headers["Cache-Control"] = "no-store, max-age=0"
+        return resp
+
+    @app.route("/monitoring")
+    def monitoring_page():
+        """Jonli kuzatuv sahifasi (agent + kamera + tanish holati)."""
+        return render_template("monitoring.html")
 
     # =================================================
     # REST API - O'quvchi

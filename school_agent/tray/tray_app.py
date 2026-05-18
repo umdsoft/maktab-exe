@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from PIL import Image
 import pystray
 
+from utils.auth import verify_admin_password
 from utils.logger import get_logger
 
 
@@ -113,7 +114,7 @@ class TrayApp:
         self,
         school_code: str,
         version: str,
-        admin_password: str = "admin123"
+        admin_password: Optional[str] = None
     ):
         """
         Tray ilovasini yaratish.
@@ -121,7 +122,8 @@ class TrayApp:
         Args:
             school_code: Maktab kodi
             version: Agent versiyasi
-            admin_password: Chiqish uchun admin parol
+            admin_password: Chiqish uchun admin parol. None bo'lsa
+                utils.auth dan (AGENT_ADMIN_PASSWORD env var) olinadi.
         """
         self.state = TrayState(school_code=school_code)
         self.version = version
@@ -339,7 +341,7 @@ class TrayApp:
 
         root.destroy()
 
-        if password == self._admin_password:
+        if verify_admin_password(password, self._admin_password):
             return True
 
         if password is not None:

@@ -194,15 +194,35 @@ def configure_recovery() -> None:
     - 1-xato: 60 sekunddan keyin restart
     - 2-xato: 60 sekunddan keyin restart
     - 3-xato: 60 sekunddan keyin restart
+
+    Xavfsizlik: shell=True ISHLATILMAYDI (shell injection oldini olish).
+    sc.exe to'liq yo'l bilan, argumentlar ro'yxat sifatida beriladi.
     """
+    import os
     import subprocess
 
-    cmd = (
-        f'sc failure {SERVICE_NAME} '
-        f'reset= 86400 '
-        f'actions= restart/60000/restart/60000/restart/60000'
-    )
-    subprocess.run(cmd, shell=True, check=False)
+    # sc.exe to'liq yo'li (qisman yo'l / PATH hijacking oldini olish)
+    system_root = os.environ.get("SystemRoot", r"C:\Windows")
+    sc_exe = os.path.join(system_root, "System32", "sc.exe")
+
+    # Argumentlar ro'yxati - shell tahlil qilmaydi (injection mumkin emas).
+    # sc sintaksisi: "reset=" va "actions=" alohida token, qiymati keyingi token.
+    args = [
+        sc_exe, "failure", SERVICE_NAME,
+        "reset=", "86400",
+        "actions=", "restart/60000/restart/60000/restart/60000",
+    ]
+
+    logger = get_logger(__name__)
+    try:
+        result = subprocess.run(args, check=False, capture_output=True, text=True)
+        if result.returncode != 0:
+            logger.warning(
+                f"Recovery sozlash kodi {result.returncode}: "
+                f"{result.stderr.strip()}"
+            )
+    except OSError as e:
+        logger.error(f"Recovery sozlanmadi (sc.exe topilmadi?): {e}")
 
 
 if __name__ == '__main__':

@@ -23,10 +23,23 @@ Version: 1.0.0
 """
 
 import sys
+from glob import glob
 from pathlib import Path
 
 # Loyiha papkasi
 PROJECT_ROOT = Path(SPECPATH)
+
+# ONNX modellar - download_models.py orqali oldindan yuklangan bo'lishi shart.
+# Glob bilan barcha *.onnx ni EXE ichiga qadoqlaymiz (assets/models/).
+# Eslatma: PyInstaller datas tuple ichidagi glob'ni AVTOMATIK kengaytirmaydi,
+# shuning uchun bu yerda Python glob bilan ro'yxat tuziladi.
+_MODEL_FILES = sorted(glob(str(PROJECT_ROOT / "assets" / "models" / "*.onnx")))
+if not _MODEL_FILES:
+    raise SystemExit(
+        "ONNX modellar topilmadi (assets/models/*.onnx).\n"
+        "Build dan oldin ishga tushiring: python download_models.py"
+    )
+_MODEL_DATAS = [(m, "assets/models") for m in _MODEL_FILES]
 
 # Analysis
 a = Analysis(
@@ -38,9 +51,8 @@ a = Analysis(
 
     # Ma'lumot fayllari (modellar, ikonlar, config)
     datas=[
-        # ONNX modellar
-        ('assets/models/face_detection_yunet_2023mar.onnx', 'assets/models'),
-        ('assets/models/face_recognition_sface_2021dec.onnx', 'assets/models'),
+        # ONNX modellar (glob orqali, download_models.py oldindan yuklaydi)
+        *_MODEL_DATAS,
 
         # Tray ikonlari
         ('assets/icons/icon_green.ico', 'assets/icons'),

@@ -33,6 +33,10 @@ import cv2
 import numpy as np
 
 from utils.logger import get_logger
+from utils.resource import resource_path
+
+# Loyiha ildiziga nisbatan standart model yo'li (dev va EXE uchun)
+DEFAULT_YUNET_MODEL = "assets/models/face_detection_yunet_2023mar.onnx"
 
 
 @dataclass
@@ -126,6 +130,11 @@ class FaceDetector:
         """
         path = Path(model_path)
         if not path.exists():
+            # Nisbiy yo'l yoki EXE ichida - resource_path orqali aniqlash
+            resolved = Path(resource_path(model_path))
+            if resolved.exists():
+                path = resolved
+        if not path.exists():
             raise FileNotFoundError(f"Model fayli topilmadi: {model_path}")
 
         try:
@@ -142,7 +151,7 @@ class FaceDetector:
 
         except Exception as e:
             self.logger.error(f"Model yuklashda xato: {e}")
-            raise RuntimeError(f"Model yuklanmadi: {e}")
+            raise RuntimeError(f"Model yuklanmadi: {e}") from e
 
     def detect(self, frame: np.ndarray) -> List[FaceDetection]:
         """

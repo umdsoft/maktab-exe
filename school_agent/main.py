@@ -40,7 +40,10 @@ from face_queue.local_queue import LocalQueue
 from network.api_client import APIClient
 from network.net_monitor import NetworkMonitor
 from network.sync_manager import SyncManager
+from detection.face_detector import DEFAULT_YUNET_MODEL
+from recognition.offline_sface import DEFAULT_SFACE_MODEL
 from utils.logger import setup_logger, get_logger
+from utils.resource import resource_path
 
 # Opsional importlar
 try:
@@ -98,13 +101,13 @@ class SchoolAgent:
         self.config.load()
         self.logger.info(f"Konfiguratsiya yuklandi: {self.config.school_code}")
 
-        # Model yo'llari
+        # Model yo'llari (dev va EXE uchun resource_path orqali)
         base_path = Path(__file__).parent
-        yunet_path = base_path / "assets" / "models" / "face_detection_yunet_2023mar.onnx"
-        sface_path = base_path / "assets" / "models" / "face_recognition_sface_2021dec.onnx"
+        yunet_path = resource_path(DEFAULT_YUNET_MODEL)
+        sface_path = resource_path(DEFAULT_SFACE_MODEL)
 
         # Yuz topuvchi (YuNet)
-        self.detector = FaceDetector(str(yunet_path))
+        self.detector = FaceDetector(yunet_path)
         self.logger.info("YuNet model yuklandi")
 
         # Sifat filtri
@@ -115,7 +118,7 @@ class SchoolAgent:
 
         # Offline tanuvchi (SFace)
         self.offline_recognizer = OfflineSFace(
-            str(sface_path),
+            sface_path,
             self.config.offline.match_threshold
         )
         self.logger.info("SFace model yuklandi")

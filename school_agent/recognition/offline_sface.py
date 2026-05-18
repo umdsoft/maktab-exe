@@ -39,6 +39,10 @@ import numpy as np
 
 from recognition.local_db import LocalDatabase
 from utils.logger import get_logger
+from utils.resource import resource_path
+
+# Loyiha ildiziga nisbatan standart model yo'li (dev va EXE uchun)
+DEFAULT_SFACE_MODEL = "assets/models/face_recognition_sface_2021dec.onnx"
 
 
 @dataclass
@@ -124,6 +128,11 @@ class OfflineSFace:
         """
         path = Path(model_path)
         if not path.exists():
+            # Nisbiy yo'l yoki EXE ichida - resource_path orqali aniqlash
+            resolved = Path(resource_path(model_path))
+            if resolved.exists():
+                path = resolved
+        if not path.exists():
             raise FileNotFoundError(f"Model fayli topilmadi: {model_path}")
 
         try:
@@ -137,7 +146,7 @@ class OfflineSFace:
 
         except Exception as e:
             self.logger.error(f"SFace model yuklashda xato: {e}")
-            raise RuntimeError(f"Model yuklanmadi: {e}")
+            raise RuntimeError(f"Model yuklanmadi: {e}") from e
 
     def get_embedding(self, face_image: np.ndarray) -> np.ndarray:
         """
@@ -175,7 +184,63 @@ class OfflineSFace:
 
         except Exception as e:
             self.logger.error(f"Embedding olishda xato: {e}")
-            raise ValueError(f"Embedding hosil qilinmadi: {e}")
+            raise ValueError(f"Embedding hosil qilinmadi: {e}") from e
+
+    def embed_face(
+        self,
+        frame: np.ndarray,
+        bbox,
+        landmarks,
+        score: float = 0.99,
+    ) -> np.ndarray:
+        """
+        Yuzni 5 nuqta bo'yicha TEKISLAB (alignCrop) embedding olish.
+
+        MUHIM: SFace ALIGNED yuzlarda o'qitilgan. Faqat bbox kesib
+        112x112 ga resize qilish (get_embedding) - NOTO'G'RI ishlatish:
+        turli poza/masofadagi bir xil odam embedding'lari tarqalib
+        ketadi (enrollment rasm vs webcam -> cos~0). alignCrop YuNet
+        5 nuqtasi bilan yuzni kanonik holatga keltiradi -> barqaror,
+        bir xil odam doimo yuqori cosine.
+
+        Args:
+            frame: TO'LIQ kadr (kesilmagan - alignCrop o'zi kesadi)
+            bbox: (x, y, w, h)
+            landmarks: (5, 2) - ko'z/burun/og'iz nuqtalari
+            score: aniqlash ishonchi
+
+        Returns:
+            np.ndarray: 128 o'lchamli L2-normalizatsiya qilingan vektor
+        """
+        if not self.is_loaded:
+            raise RuntimeError("Model yuklanmagan")
+        if frame is None or frame.size == 0:
+            raise ValueError("Bo'sh kadr berildi")
+
+        try:
+            x, y, w, h = (int(v) for v in bbox)
+            lm = np.asarray(landmarks, dtype=np.float32).flatten()
+            if lm.size >= 10:
+                # YuNet detect qatori formati: x,y,w,h + 5 nuqta + score
+                det_row = np.array(
+                    [x, y, w, h, *lm[:10].tolist(), float(score)],
+                    dtype=np.float32,
+                )
+                aligned = self._recognizer.alignCrop(frame, det_row)
+                embedding = self._recognizer.feature(aligned)
+                norm = np.linalg.norm(embedding)
+                if norm > 0:
+                    embedding = embedding / norm
+                return embedding.flatten()
+        except Exception as e:  # noqa: BLE001 - oxirgi chora: raw-crop
+            self.logger.warning(
+                f"alignCrop muvaffaqiyatsiz ({e}) - raw-crop'ga qaytildi"
+            )
+
+        # Fallback: landmark yo'q / alignCrop xato -> bbox raw crop
+        x, y, w, h = (int(v) for v in bbox)
+        roi = frame[max(0, y):y + h, max(0, x):x + w]
+        return self.get_embedding(roi)
 
     def recognize(
         self,

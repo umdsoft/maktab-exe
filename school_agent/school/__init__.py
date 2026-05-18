@@ -12,6 +12,8 @@ from school.school_repository import (
     Mahalla,
     Teacher,
     Lesson,
+    Room,
+    Holiday,
     WEEKDAYS,
 )
 
@@ -23,5 +25,7 @@ __all__ = [
     "Mahalla",
     "Teacher",
     "Lesson",
+    "Room",
+    "Holiday",
     "WEEKDAYS",
 ]

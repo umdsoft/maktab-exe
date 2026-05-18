@@ -18,6 +18,14 @@ opencv-contrib-python==4.10.0.84
 numpy==1.26.4
 
 # ------------------------------------------------------------
+# ONNX MODELLAR (pip paketi EMAS - alohida yuklanadi)
+# ------------------------------------------------------------
+# YuNet + SFace modellari pip orqali kelmaydi. Build dan OLDIN:
+#     python download_models.py
+# Bu modellarni OpenCV Zoo dan assets/models/ ga yuklaydi va
+# agent.spec orqali EXE ichiga qadoqlaydi (maktabda internet shart emas).
+
+# ------------------------------------------------------------
 # TARMOQ - HTTP va API
 # ------------------------------------------------------------
 # Async HTTP klient (API bilan aloqa)

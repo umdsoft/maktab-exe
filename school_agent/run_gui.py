@@ -16,7 +16,8 @@ def main():
     """GUI ni ishga tushirish."""
     print("Maktab Monitoring Agent - Sozlamalar GUI")
     print("=" * 50)
-    print("Admin parol: admin123")
+    print("Admin parol: AGENT_ADMIN_PASSWORD env var (o'rnatilmagan")
+    print("bo'lsa xavfsiz bo'lmagan standart - logga ogohlantirish).")
     print("=" * 50)
 
     # Config manager yo'q - faqat GUI test

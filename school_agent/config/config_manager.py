@@ -77,11 +77,14 @@ class QualityConfig:
 
     Attributes:
         min_face_px: Minimal yuz o'lchami (piksel)
-        max_blur: Maksimal blur qiymati (Laplacian variance)
+        max_blur: Minimal qabul qilinadigan Laplacian variance
+            (yuz 112x112 ga keltirilgandan keyin o'lchanadi).
+            Real kalibratsiya: sharp 700+, jpeg 450+, uzoq 65+,
+            haqiqiy blur <=22 -> 30.0 toza ajratadi.
         max_yaw_deg: Maksimal bosh burilish burchagi (gradus)
     """
     min_face_px: int = 80
-    max_blur: float = 100.0
+    max_blur: float = 30.0
     max_yaw_deg: float = 35.0
 
 
@@ -213,7 +216,7 @@ class ConfigManager:
             return True
 
         except json.JSONDecodeError as e:
-            raise ValueError(f"JSON format xatosi: {e}")
+            raise ValueError(f"JSON format xatosi: {e}") from e
 
         except Exception as e:
             self.logger.error(f"Konfiguratsiya yuklash xatosi: {e}")
@@ -295,11 +298,11 @@ class ConfigManager:
             return True
 
         except jsonschema.ValidationError as e:
-            raise ValueError(f"Validatsiya xatosi: {e.message}")
+            raise ValueError(f"Validatsiya xatosi: {e.message}") from e
 
         except Exception as e:
             self.logger.error(f"Validatsiya xatosi: {e}")
-            raise ValueError(f"Validatsiya muvaffaqiyatsiz: {e}")
+            raise ValueError(f"Validatsiya muvaffaqiyatsiz: {e}") from e
 
     @property
     def school_code(self) -> str:

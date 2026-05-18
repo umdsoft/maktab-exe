@@ -1,0 +1,73 @@
+# ============================================================
+# Maktab Agenti — .gitignore
+# ============================================================
+
+# --- Maxfiy / shaxsiy ma'lumotlar (HECH QACHON commit qilinmaydi) ---
+school_agent/data/agent.key
+school_agent/data/*.db
+school_agent/data/*.db-wal
+school_agent/data/*.db-shm
+school_agent/data/*.sqlite
+school_agent/data/*.sqlite3
+school_agent/data/photos/
+school_agent/data/local_vectors.db
+**/config.enc
+
+# --- Loglar ---
+school_agent/logs/*
+!school_agent/logs/.gitkeep
+
+# --- data papkasi (faqat .gitkeep qoladi) ---
+school_agent/data/*
+!school_agent/data/.gitkeep
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# --- Test / coverage ---
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+
+# --- Virtual environment ---
+venv/
+.venv/
+env/
+ENV/
+
+# --- ONNX modellar (katta fayllar - alohida tarqatiladi) ---
+assets/models/*.onnx
+school_agent/assets/models/*.onnx
+
+# --- IDE / muharrir ---
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# --- OS ---
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# --- Claude / tooling lokal holati (transkriptlar, sozlamalar) ---
+.claude/
+school_agent/.claude/
+school_agent/.claude-flow/
+school_agent/.mcp.json
+
+# --- PyInstaller chiqishi ---
+*.manifest
+school_agent/build/
+school_agent/dist/

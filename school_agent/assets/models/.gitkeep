@@ -1,0 +1,8 @@
+# ONNX Modellar uchun papka
+#
+# Quyidagi modellarni bu papkaga joylashtiring:
+# 1. face_detection_yunet_2023mar.onnx - Yuz topish modeli
+# 2. face_recognition_sface_2021dec.onnx - Yuz tanish modeli
+#
+# Modellarni yuklab olish:
+# https://github.com/opencv/opencv_zoo

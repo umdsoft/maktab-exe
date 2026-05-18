@@ -1,0 +1,8 @@
+# Data papkasi
+#
+# Bu papkada runtime ma'lumotlar saqlanadi:
+# - local_vectors.db - Lokal vektor bazasi (shifrlangan)
+# - queue.db - Lokal navbat bazasi
+# - agent.key - DPAPI himoyalangan shifrlash kaliti
+#
+# OGOHLANTIRISH: Bu fayllarni qo'lda o'zgartirmang!

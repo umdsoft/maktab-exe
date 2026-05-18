@@ -1,0 +1,238 @@
+{% extends "base.html" %}
+{% block title %}{{ s.full_name }} · Maktab Agenti{% endblock %}
+
+{% block content %}
+{% set today_status = (history | selectattr('day', 'equalto', today) | map(attribute='status') | first) or 'none' %}
+
+<nav class="text-sm text-slate-500 mb-4 flex items-center gap-2 flex-wrap">
+    <a href="{{ url_for('index') }}" class="hover:text-brand-600">Dashboard</a>
+    <i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
+    <a href="{{ url_for('classrooms') }}" class="hover:text-brand-600">Sinfxonalar</a>
+    <i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
+    {% if room %}
+    <a href="{{ url_for('classroom_detail', cid=room.id) }}" class="hover:text-brand-600">{{ room.name }}</a>
+    <i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
+    {% endif %}
+    <span class="text-slate-700 font-medium">{{ s.full_name }}</span>
+</nav>
+
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+
+    <!-- ===== Profil kartasi ===== -->
+    <div class="lg:col-span-1 bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+        <div class="flex flex-col items-center text-center">
+            {% if s.has_photo %}
+            <img src="{{ url_for('api_get_photo', sid=s.id) }}"
+                 class="w-32 h-32 rounded-2xl object-cover border border-slate-200 shadow-sm" alt="">
+            {% else %}
+            <div class="w-32 h-32 rounded-2xl bg-slate-100 flex items-center justify-center">
+                <i data-lucide="user" class="w-16 h-16 text-slate-300"></i>
+            </div>
+            {% endif %}
+            <h2 class="mt-4 text-xl font-bold text-slate-900">{{ s.full_name }}</h2>
+            <p class="text-sm text-slate-400 font-mono">{{ s.student_code }}</p>
+            {% if room %}
+            <span class="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-brand-50 text-brand-700 text-xs font-medium">
+                <i data-lucide="school" class="w-3.5 h-3.5"></i> {{ room.name }}
+            </span>
+            {% endif %}
+        </div>
+
+        <dl class="mt-6 space-y-3 text-sm">
+            <div class="flex justify-between gap-3 py-2 border-b border-slate-100">
+                <dt class="text-slate-400">Jinsi</dt>
+                <dd class="text-slate-700 font-medium">
+                    {% if s.gender == 'male' %}Erkak
+                    {% elif s.gender == 'female' %}Ayol
+                    {% else %}—{% endif %}
+                </dd>
+            </div>
+            <div class="flex justify-between gap-3 py-2 border-b border-slate-100">
+                <dt class="text-slate-400">Tug'ilgan sana</dt>
+                <dd class="text-slate-700 font-medium">{{ s.birth_date or '—' }}</dd>
+            </div>
+            <div class="flex justify-between gap-3 py-2 border-b border-slate-100">
+                <dt class="text-slate-400">Telefon</dt>
+                <dd class="text-slate-700 font-medium">{{ s.phone or '—' }}</dd>
+            </div>
+            <div class="flex justify-between gap-3 py-2 border-b border-slate-100">
+                <dt class="text-slate-400">Mahalla</dt>
+                <dd class="text-slate-700 font-medium text-right">{{ s.mahalla or '—' }}</dd>
+            </div>
+            <div class="flex justify-between gap-3 py-2">
+                <dt class="text-slate-400">Offline vektor</dt>
+                <dd>
+                    {% if s.has_vector %}
+                    <span class="text-emerald-600 inline-flex items-center gap-1 font-medium">
+                        <i data-lucide="check" class="w-4 h-4"></i> Tayyor
+                    </span>
+                    {% else %}
+                    <span class="text-slate-400">Yo'q</span>
+                    {% endif %}
+                </dd>
+            </div>
+        </dl>
+
+        <div class="flex gap-2 mt-6">
+            <button onclick="editStudent()"
+                    class="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-brand-600 text-white text-sm font-medium hover:bg-brand-700 transition">
+                <i data-lucide="square-pen" class="w-4 h-4"></i> Tahrirlash
+            </button>
+            <button onclick="deleteStudent()"
+                    class="inline-flex items-center justify-center px-4 py-2.5 rounded-xl border border-red-200 text-red-500 hover:bg-red-50 text-sm transition">
+                <i data-lucide="trash-2" class="w-4 h-4"></i>
+            </button>
+        </div>
+    </div>
+
+    <!-- ===== Davomat ===== -->
+    <div class="lg:col-span-2 space-y-6">
+
+        <!-- Bugungi davomat + statistika -->
+        <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+            <div class="flex items-center justify-between flex-wrap gap-4">
+                <div>
+                    <h3 class="font-semibold text-slate-900 inline-flex items-center gap-2">
+                        <i data-lucide="calendar-check" class="w-5 h-5"></i> Bugungi davomat
+                    </h3>
+                    <p class="text-xs text-slate-400 mt-1 inline-flex items-center gap-1.5">
+                        {{ today }} ·
+                        <i data-lucide="shield-check" class="w-3.5 h-3.5"></i>
+                        kamera orqali avtomatik
+                    </p>
+                </div>
+                {% if today_status == 'present' %}
+                <span class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-sm font-medium bg-emerald-100 text-emerald-700">
+                    <i data-lucide="check" class="w-4 h-4"></i> Keldi
+                </span>
+                {% elif today_status == 'absent' %}
+                <span class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-sm font-medium bg-red-100 text-red-700">
+                    <i data-lucide="x" class="w-4 h-4"></i> Kelmadi
+                </span>
+                {% else %}
+                <span class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-sm font-medium bg-slate-100 text-slate-400">
+                    <i data-lucide="minus" class="w-4 h-4"></i> Belgilanmagan
+                </span>
+                {% endif %}
+            </div>
+            <div class="grid grid-cols-2 gap-4 mt-5">
+                <div class="bg-emerald-50 rounded-xl p-4 text-center">
+                    <div class="text-3xl font-bold text-emerald-700">{{ att_stats.present }}</div>
+                    <div class="text-xs text-emerald-600 mt-1">Jami kelgan kunlar</div>
+                </div>
+                <div class="bg-red-50 rounded-xl p-4 text-center">
+                    <div class="text-3xl font-bold text-red-700">{{ att_stats.absent }}</div>
+                    <div class="text-xs text-red-600 mt-1">Jami kelmagan kunlar</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Davomat tarixi -->
+        <div class="bg-white rounded-2xl shadow-sm border border-slate-200">
+            <div class="px-6 py-4 border-b border-slate-200">
+                <h3 class="font-semibold text-slate-900 inline-flex items-center gap-2">
+                    <i data-lucide="history" class="w-5 h-5"></i> Davomat tarixi
+                    <span class="text-xs font-normal text-slate-400">(oxirgi 30 kun)</span>
+                </h3>
+            </div>
+            {% if history %}
+            <div class="divide-y divide-slate-100">
+                {% for h in history %}
+                <div class="px-6 py-3 flex items-center justify-between">
+                    <span class="text-sm text-slate-600 inline-flex items-center gap-2">
+                        <i data-lucide="calendar" class="w-4 h-4 text-slate-300"></i>{{ h.day }}
+                    </span>
+                    {% if h.status == 'present' %}
+                    <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 text-emerald-700 text-xs font-medium">
+                        <i data-lucide="check" class="w-3.5 h-3.5"></i> Keldi
+                    </span>
+                    {% elif h.status == 'absent' %}
+                    <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-100 text-red-700 text-xs font-medium">
+                        <i data-lucide="x" class="w-3.5 h-3.5"></i> Kelmadi
+                    </span>
+                    {% else %}
+                    <span class="text-xs text-slate-400">Belgilanmagan</span>
+                    {% endif %}
+                </div>
+                {% endfor %}
+            </div>
+            {% else %}
+            <div class="px-6 py-12 text-center text-sm text-slate-400">
+                <i data-lucide="history" class="w-10 h-10 mx-auto mb-2 text-slate-300"></i>
+                Hali davomat belgilanmagan
+            </div>
+            {% endif %}
+        </div>
+
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const SID = {{ s.id }};
+const ROOM_ID = {{ room.id if room else 'null' }};
+const MAHALLAS = {{ mahallas | map(attribute='name') | list | tojson }};
+const STUDENT = {{ s.to_dict() | tojson }};
+
+// Davomat read-only — kamera orqali avtomatik (qo'lda o'zgartirilmaydi)
+
+// ---- Tahrirlash / O'chirish ----
+function genderOptions(v) {
+    return { name: 'gender', label: 'Jinsi (ixtiyoriy)', type: 'select',
+        value: v || '', options: [
+            { value: '', label: '— tanlanmagan —' },
+            { value: 'male', label: 'Erkak' },
+            { value: 'female', label: 'Ayol' },
+        ] };
+}
+function mahallaOptions(v) {
+    const opts = [{ value: '', label: '— Mahalla tanlanmagan —' }];
+    MAHALLAS.forEach(n => opts.push({ value: n, label: n }));
+    return { name: 'mahalla', label: 'Mahalla (ixtiyoriy)', type: 'select',
+             options: opts, value: v || '' };
+}
+
+function editStudent() {
+    const s = STUDENT;
+    Modal.open("O'quvchini tahrirlash", [
+        { name: 'student_code', label: "O'quvchi kodi (avtomatik)",
+          type: 'text', value: s.student_code, readonly: true,
+          hint: "Kod o'zgartirilmaydi" },
+        { name: 'full_name', label: 'F.I.O', type: 'text',
+          value: s.full_name, placeholder: 'Aliyev Ali Valiyevich' },
+        genderOptions(s.gender),
+        { name: 'birth_date', label: "Tug'ilgan sana (ixtiyoriy)",
+          type: 'date', value: s.birth_date || '' },
+        { name: 'phone', label: 'Telefon (ixtiyoriy)', type: 'tel',
+          value: s.phone || '' },
+        mahallaOptions(s.mahalla),
+        { name: 'photo', label: 'Rasmni almashtirish (ixtiyoriy)',
+          type: 'file', accept: 'image/*' },
+    ], async (data) => {
+        await API.put('/api/students/' + SID, {
+            student_code: s.student_code,
+            full_name: data.full_name,
+            phone: data.phone || '',
+            mahalla: data.mahalla || '',
+            gender: data.gender || '',
+            birth_date: data.birth_date || ''
+        });
+        if (data.photo) {
+            await API.upload('/api/students/' + SID + '/photo', data.photo);
+        }
+        Toast.ok('Saqlandi');
+        setTimeout(() => location.reload(), 600);
+    }, ['birth_date', 'phone', 'photo']);
+}
+
+async function deleteStudent() {
+    if (!confirm('"' + STUDENT.full_name + '" o\'chirilsinmi?')) return;
+    await API.del('/api/students/' + SID);
+    Toast.ok("O'chirildi");
+    setTimeout(() => {
+        location.href = ROOM_ID ? '/classroom/' + ROOM_ID : '/';
+    }, 600);
+}
+</script>
+{% endblock %}

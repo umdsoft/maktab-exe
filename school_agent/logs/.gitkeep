@@ -1,0 +1,7 @@
+# Logs papkasi
+#
+# Bu papkada log fayllar saqlanadi:
+# - agent.log - Asosiy log fayl
+# - agent.log.1, .2, ... - Rotatsiya qilingan loglar
+#
+# Rotatsiya: 10 MB x 5 fayl

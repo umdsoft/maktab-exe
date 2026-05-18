@@ -1,0 +1,155 @@
+{% extends "base.html" %}
+{% block title %}Sinfxonalar · Maktab Agenti{% endblock %}
+
+{% block content %}
+<nav class="text-sm text-slate-500 mb-4">
+    <a href="{{ url_for('index') }}" class="hover:text-brand-600">Dashboard</a>
+    <span class="mx-2">/</span>
+    <span class="text-slate-700 font-medium">Sinfxonalar</span>
+</nav>
+<div class="flex items-center justify-between mb-6">
+    <div>
+        <h2 class="text-2xl font-bold text-slate-900">Sinfxonalar</h2>
+        <p class="text-sm text-slate-500 mt-1">
+            Avval sinfxona yarating, so'ng ichiga kirib kamera va o'quvchi qo'shing
+        </p>
+    </div>
+    <button onclick="addClassroom()"
+            class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-brand-600 text-white text-sm font-medium hover:bg-brand-700 shadow-md transition">
+        <i data-lucide="plus" class="w-4 h-4"></i> Yangi sinfxona
+    </button>
+</div>
+
+{% if classrooms %}
+<div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+    <table class="w-full text-sm">
+        <thead>
+            <tr class="bg-slate-50 text-slate-500 text-left text-xs uppercase tracking-wide">
+                <th class="px-6 py-3 font-semibold">Sinfxona</th>
+                <th class="px-6 py-3 font-semibold">Qavat</th>
+                <th class="px-6 py-3 font-semibold">Sig'imi</th>
+                <th class="px-6 py-3 font-semibold">Sinf rahbari</th>
+                <th class="px-6 py-3 font-semibold text-center">Kameralar</th>
+                <th class="px-6 py-3 font-semibold text-center">O'quvchilar</th>
+                <th class="px-6 py-3 font-semibold text-right">Amallar</th>
+            </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+            {% for c in classrooms %}
+            <tr class="hover:bg-brand-50/40 transition cursor-pointer"
+                onclick="location.href='{{ url_for('classroom_detail', cid=c.id) }}'">
+                <td class="px-6 py-4">
+                    <div class="flex items-center gap-3">
+                        <div class="w-9 h-9 rounded-lg bg-brand-50 text-brand-600 flex items-center justify-center">
+                            <i data-lucide="school" class="w-5 h-5"></i>
+                        </div>
+                        <span class="font-medium text-slate-800">{{ c.name }}</span>
+                    </div>
+                </td>
+                <td class="px-6 py-4 text-slate-600">{{ c.floor }}-qavat</td>
+                <td class="px-6 py-4 text-slate-600">{{ c.capacity }}</td>
+                <td class="px-6 py-4 text-slate-600">
+                    {% if c.teacher_name %}
+                    <span class="inline-flex items-center gap-1.5">
+                        <i data-lucide="user-round" class="w-3.5 h-3.5 text-slate-400"></i>{{ c.teacher_name }}
+                    </span>
+                    {% else %}<span class="text-slate-300">— belgilanmagan</span>{% endif %}
+                </td>
+                <td class="px-6 py-4 text-center">
+                    <span class="inline-flex items-center justify-center min-w-[2rem] px-2 py-1 rounded-full bg-violet-50 text-violet-700 text-xs font-medium">
+                        {{ c.camera_count }}
+                    </span>
+                </td>
+                <td class="px-6 py-4 text-center">
+                    <span class="inline-flex items-center justify-center min-w-[2rem] px-2 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-medium">
+                        {{ c.student_count }}
+                    </span>
+                </td>
+                <td class="px-6 py-4" onclick="event.stopPropagation()">
+                    <div class="flex justify-end gap-1">
+                        <a href="{{ url_for('classroom_detail', cid=c.id) }}"
+                           class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-brand-600 hover:bg-brand-50 font-medium text-xs">
+                           Ochish <i data-lucide="arrow-right" class="w-3.5 h-3.5"></i>
+                        </a>
+                        <button onclick='editClassroom({{ c.to_dict()|tojson }})'
+                                class="p-2 rounded-lg hover:bg-slate-200 text-slate-500" title="Tahrirlash">
+                            <i data-lucide="square-pen" class="w-4 h-4"></i>
+                        </button>
+                        <button onclick="deleteClassroom({{ c.id }}, '{{ c.name }}')"
+                                class="p-2 rounded-lg hover:bg-red-100 text-red-500" title="O'chirish">
+                            <i data-lucide="trash-2" class="w-4 h-4"></i>
+                        </button>
+                    </div>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% else %}
+<div class="bg-white rounded-2xl border-2 border-dashed border-slate-300 p-16 text-center">
+    <i data-lucide="school" class="w-16 h-16 mx-auto mb-4 text-slate-300"></i>
+    <h3 class="text-lg font-semibold text-slate-700">Hali sinfxona yo'q</h3>
+    <p class="text-sm text-slate-500 mt-1 mb-6">
+        Birinchi sinfxonani yaratishdan boshlang
+    </p>
+    <button onclick="addClassroom()"
+            class="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-brand-600 text-white text-sm font-medium hover:bg-brand-700 shadow-md transition">
+        <i data-lucide="plus" class="w-4 h-4"></i> Yangi sinfxona yaratish
+    </button>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+const TEACHERS = {{ teachers | tojson }};
+
+function teacherField(val) {
+    const opts = [{ value: '', label: '— Sinf rahbari tanlanmagan —' }];
+    TEACHERS.forEach(t => opts.push({
+        value: String(t.id),
+        label: t.full_name + (t.subject ? ' (' + t.subject + ')' : '')
+    }));
+    return { name: 'teacher_id', label: 'Sinf rahbari (ixtiyoriy)',
+             type: 'select', options: opts,
+             value: val != null ? String(val) : '' };
+}
+
+function classroomFields(d) {
+    d = d || {};
+    return [
+        { name: 'name', label: 'Sinfxona nomi', type: 'text',
+          value: d.name || '', placeholder: 'masalan: 7-A' },
+        { name: 'floor', label: 'Qavat', type: 'number',
+          value: d.floor || 1, min: 1, max: 9 },
+        { name: 'capacity', label: "Sig'imi (o'quvchi)", type: 'number',
+          value: d.capacity || 30, min: 1, max: 200 },
+        teacherField(d.teacher_id),
+    ];
+}
+
+function addClassroom() {
+    Modal.open('Yangi sinfxona', classroomFields(), async (data) => {
+        await API.post('/api/classrooms', data);
+        Toast.ok('Sinfxona qo\'shildi');
+        setTimeout(() => location.reload(), 500);
+    });
+}
+
+function editClassroom(c) {
+    Modal.open('Sinfxonani tahrirlash', classroomFields(c), async (data) => {
+        await API.put('/api/classrooms/' + c.id, data);
+        Toast.ok('Saqlandi');
+        setTimeout(() => location.reload(), 500);
+    });
+}
+
+async function deleteClassroom(id, name) {
+    if (!confirm('"' + name + '" sinfxonasi va uning barcha kamera/o\'quvchilari o\'chiriladi. Davom etilsinmi?')) return;
+    await API.del('/api/classrooms/' + id);
+    Toast.ok('O\'chirildi');
+    setTimeout(() => location.reload(), 500);
+}
+</script>
+{% endblock %}

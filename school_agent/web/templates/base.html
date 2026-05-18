@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="uz" class="h-full">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}Maktab Agenti{% endblock %}</title>
+    <script src="{{ url_for('static', filename='tailwind.js') }}"></script>
+    <script src="{{ url_for('static', filename='lucide.js') }}"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#ecfeff', 100: '#cffafe', 300: '#67e8f9',
+                            500: '#06b6d4', 600: '#0891b2', 700: '#0e7490',
+                            800: '#155e75', 900: '#164e63'
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+</head>
+<body class="h-full bg-slate-100 text-slate-800 antialiased">
+
+    <!-- Header -->
+    <header class="bg-brand-700 text-white shadow-lg">
+        <div class="max-w-screen-2xl mx-auto px-8 py-4 flex items-center justify-between">
+            <a href="{{ url_for('index') }}" class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center">
+                    <i data-lucide="graduation-cap" class="w-6 h-6"></i>
+                </div>
+                <div>
+                    <h1 class="text-lg font-bold leading-tight">Maktab Agenti</h1>
+                    <p class="text-xs text-brand-100">AI Video Monitoring · Xorazm</p>
+                </div>
+            </a>
+            <nav class="text-sm flex items-center gap-1">
+                <a href="{{ url_for('index') }}"
+                   class="px-4 py-2 rounded-lg hover:bg-white/10 transition {% if request.endpoint == 'index' %}bg-white/15 font-medium{% endif %}">
+                   Dashboard
+                </a>
+                <a href="{{ url_for('classrooms') }}"
+                   class="px-4 py-2 rounded-lg hover:bg-white/10 transition {% if request.endpoint in ('classrooms', 'classroom_detail') %}bg-white/15 font-medium{% endif %}">
+                   Sinfxonalar
+                </a>
+                <a href="{{ url_for('teachers') }}"
+                   class="px-4 py-2 rounded-lg hover:bg-white/10 transition {% if request.endpoint == 'teachers' %}bg-white/15 font-medium{% endif %}">
+                   O'qituvchilar
+                </a>
+                <a href="{{ url_for('schedules') }}"
+                   class="px-4 py-2 rounded-lg hover:bg-white/10 transition {% if request.endpoint in ('schedules', 'classroom_schedule') %}bg-white/15 font-medium{% endif %}">
+                   Dars jadvali
+                </a>
+            </nav>
+        </div>
+    </header>
+
+    <!-- Main content -->
+    <main class="max-w-screen-2xl mx-auto px-8 py-8">
+        {% block content %}{% endblock %}
+    </main>
+
+    <!-- Toast container -->
+    <div id="toast" class="fixed bottom-6 right-6 z-50 space-y-2"></div>
+
+    <!-- Modal -->
+    <div id="modal" class="hidden fixed inset-0 z-40 items-center justify-center bg-black/50 p-4">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md">
+            <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+                <h3 id="modal-title" class="text-lg font-semibold"></h3>
+                <button onclick="Modal.close()"
+                        class="text-slate-400 hover:text-slate-600 text-2xl leading-none">&times;</button>
+            </div>
+            <form id="modal-form" class="px-6 py-5 space-y-4"></form>
+            <div class="px-6 py-4 bg-slate-50 rounded-b-2xl flex justify-end gap-3">
+                <button type="button" onclick="Modal.close()"
+                        class="px-4 py-2 text-sm rounded-lg border border-slate-300 hover:bg-slate-100 transition">
+                    Bekor
+                </button>
+                <button type="button" onclick="Modal.submit()"
+                        class="px-4 py-2 text-sm rounded-lg bg-brand-600 text-white hover:bg-brand-700 transition font-medium">
+                    Saqlash
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Video (Live) modal -->
+    <div id="video-modal" class="hidden fixed inset-0 z-40 items-center justify-center bg-black/70 p-4">
+        <div class="bg-slate-900 rounded-2xl shadow-2xl w-full max-w-3xl overflow-hidden">
+            <div class="px-5 py-3 flex items-center justify-between text-white">
+                <h3 id="video-title" class="text-sm font-medium flex items-center gap-2">
+                    <i data-lucide="video" class="w-4 h-4"></i><span></span>
+                </h3>
+                <button onclick="VideoModal.close()"
+                        class="text-slate-400 hover:text-white">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+            <div class="bg-black aspect-video flex items-center justify-center relative">
+                <div id="video-loading" class="absolute text-slate-400 text-sm flex flex-col items-center gap-2">
+                    <i data-lucide="loader" class="w-8 h-8 animate-spin"></i>
+                    Kameraga ulanmoqda...
+                </div>
+                <img id="video-stream" class="max-h-full max-w-full hidden" alt="">
+            </div>
+            <div class="px-5 py-3 text-xs text-slate-400 flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full bg-red-500 animate-pulse"></span>
+                Jonli ko'rinish (RTSP)
+            </div>
+        </div>
+    </div>
+
+    <script src="{{ url_for('static', filename='app.js') }}"></script>
+    <script>
+        // Lucide iconlarni render qilish (offline)
+        function renderIcons() {
+            if (window.lucide) lucide.createIcons();
+        }
+        renderIcons();
+    </script>
+    {% block scripts %}{% endblock %}
+</body>
+</html>

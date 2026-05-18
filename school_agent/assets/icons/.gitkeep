@@ -1,0 +1,10 @@
+# Tray Ikonlari uchun papka
+#
+# Quyidagi ikonlarni bu papkaga joylashtiring:
+# 1. app_icon.ico - Asosiy dastur ikonasi
+# 2. icon_green.ico - Online holat (yashil)
+# 3. icon_yellow.ico - Offline holat (sariq)
+# 4. icon_red.ico - Xato holat (qizil)
+# 5. icon_gray.ico - To'xtatilgan holat (kulrang)
+#
+# Ikonlar 256x256 va 16x16 o'lchamlarda bo'lishi kerak.

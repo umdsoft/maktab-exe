@@ -1,0 +1,285 @@
+{% extends "base.html" %}
+{% block title %}Dashboard · Maktab Agenti{% endblock %}
+
+{% block content %}
+
+<!-- ===== Maktab identifikatsiya kartasi ===== -->
+<div class="bg-gradient-to-br from-brand-700 to-brand-900 rounded-2xl shadow-lg text-white p-6 mb-6">
+    <div class="flex items-start justify-between flex-wrap gap-4">
+        <div class="flex items-start gap-4">
+            <div class="w-16 h-16 rounded-2xl bg-white/15 flex items-center justify-center shrink-0">
+                <i data-lucide="school" class="w-8 h-8"></i>
+            </div>
+            <div>
+                {% if settings.school_name %}
+                <h2 class="text-2xl font-bold">{{ settings.school_name }}</h2>
+                {% else %}
+                <h2 class="text-2xl font-bold text-brand-100">Maktab sozlanmagan</h2>
+                {% endif %}
+                <div class="mt-2 flex flex-wrap items-center gap-2 text-sm">
+                    {% if settings.school_code %}
+                    <span class="px-2.5 py-1 rounded-full bg-white/15 font-mono">
+                        {{ settings.school_code }}
+                    </span>
+                    {% endif %}
+                    <span class="text-brand-100">{{ settings.region }}</span>
+                    {% if settings.district %}
+                    <span class="text-brand-100">· {{ settings.district }}</span>
+                    {% endif %}
+                </div>
+                {% if settings.director %}
+                <p class="mt-1 text-sm text-brand-100">Direktor: {{ settings.director }}</p>
+                {% endif %}
+            </div>
+        </div>
+        <button onclick="openSettings()"
+                class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-sm font-medium transition backdrop-blur">
+            <i data-lucide="settings" class="w-4 h-4"></i> Maktab sozlamalari
+        </button>
+    </div>
+    <div class="mt-5 pt-4 border-t border-white/15 flex flex-wrap items-center gap-x-8 gap-y-2 text-sm text-brand-100">
+        <span class="inline-flex items-center gap-1.5">
+            <i data-lucide="globe" class="w-4 h-4"></i>
+            Server: <span class="text-white font-mono">{{ settings.server_url }}</span>
+        </span>
+        <span class="inline-flex items-center gap-1.5">
+            <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+            Sozlamalar rejimi
+        </span>
+    </div>
+</div>
+
+{% if not settings.school_name %}
+<div class="bg-amber-50 border border-amber-200 rounded-xl p-4 mb-6 flex items-center justify-between">
+    <p class="text-sm text-amber-800 inline-flex items-center gap-2">
+        <i data-lucide="triangle-alert" class="w-4 h-4 shrink-0"></i>
+        Maktab ma'lumotlari kiritilmagan. Boshlash uchun maktab sozlamalarini to'ldiring.
+    </p>
+    <button onclick="openSettings()"
+            class="px-3 py-1.5 text-sm rounded-lg bg-amber-600 text-white hover:bg-amber-700 transition shrink-0 ml-3">
+        To'ldirish
+    </button>
+</div>
+{% endif %}
+
+<!-- ===== Statistika kartalari ===== -->
+<div class="grid grid-cols-2 lg:grid-cols-6 gap-4 mb-6">
+    {% set cards = [
+        ('school', stats.classrooms, 'Sinfxonalar', 'bg-cyan-50 text-cyan-600'),
+        ('cctv', stats.cameras, 'Kameralar', 'bg-violet-50 text-violet-600'),
+        ('users', stats.students, "O'quvchilar", 'bg-emerald-50 text-emerald-600'),
+        ('graduation-cap', stats.teachers, "O'qituvchilar", 'bg-indigo-50 text-indigo-600'),
+        ('calendar-check', stats.present_today, 'Bugun keldi', 'bg-teal-50 text-teal-600'),
+        ('scan-face', stats.students_with_vector, 'Offline tayyor', 'bg-amber-50 text-amber-600')
+    ] %}
+    {% for icon, value, label, cls in cards %}
+    <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+        <div class="w-11 h-11 rounded-xl {{ cls }} flex items-center justify-center mb-3">
+            <i data-lucide="{{ icon }}" class="w-6 h-6"></i>
+        </div>
+        <div class="text-3xl font-bold text-slate-900">{{ value }}</div>
+        <div class="text-sm text-slate-500 mt-0.5">{{ label }}</div>
+    </div>
+    {% endfor %}
+</div>
+
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+
+    <!-- ===== Offline tanish tayyorligi ===== -->
+    <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+        <h3 class="font-semibold text-slate-900 mb-1">Offline tanish tayyorligi</h3>
+        <p class="text-xs text-slate-500 mb-4">
+            Internet yo'q bo'lganda yuzni tanish uchun o'quvchi vektorlari kerak
+        </p>
+        {% set total = stats.students or 1 %}
+        {% set pct = (stats.students_with_vector * 100 // total) %}
+        <div class="flex items-end justify-between mb-2">
+            <span class="text-3xl font-bold text-slate-900">{{ pct }}%</span>
+            <span class="text-sm text-slate-500">
+                {{ stats.students_with_vector }} / {{ stats.students }} o'quvchi
+            </span>
+        </div>
+        <div class="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
+            <div class="h-full bg-gradient-to-r from-brand-500 to-emerald-500 rounded-full transition-all"
+                 style="width: {{ pct }}%"></div>
+        </div>
+        <div class="mt-4 grid grid-cols-2 gap-3 text-sm">
+            <div class="bg-slate-50 rounded-lg p-3">
+                <div class="text-slate-500 text-xs">Rasm yuklangan</div>
+                <div class="font-semibold text-slate-800 mt-0.5">{{ stats.students_with_photo }}</div>
+            </div>
+            <div class="bg-slate-50 rounded-lg p-3">
+                <div class="text-slate-500 text-xs">Vektor yaratilgan</div>
+                <div class="font-semibold text-slate-800 mt-0.5">{{ stats.students_with_vector }}</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===== Sinfxonalar preview ===== -->
+    <div class="lg:col-span-2 bg-white rounded-2xl shadow-sm border border-slate-200">
+        <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+            <h3 class="font-semibold text-slate-900">Sinfxonalar</h3>
+            <div class="flex items-center gap-2">
+                <button onclick="addClassroom()"
+                        class="text-sm px-3 py-1.5 rounded-lg bg-brand-600 text-white hover:bg-brand-700 transition">
+                    + Qo'shish
+                </button>
+                <a href="{{ url_for('classrooms') }}"
+                   class="text-sm px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-100 transition">
+                    Barchasi →
+                </a>
+            </div>
+        </div>
+        {% if classrooms %}
+        <div class="divide-y divide-slate-100">
+            {% for c in classrooms[:6] %}
+            <a href="{{ url_for('classroom_detail', cid=c.id) }}"
+               class="px-6 py-4 flex items-center justify-between hover:bg-slate-50 transition">
+                <div class="flex items-center gap-3">
+                    <div class="w-10 h-10 rounded-xl bg-brand-50 text-brand-600 flex items-center justify-center">
+                        <i data-lucide="school" class="w-5 h-5"></i>
+                    </div>
+                    <div>
+                        <p class="font-medium text-slate-800">{{ c.name }}</p>
+                        <p class="text-xs text-slate-400">
+                            {{ c.floor }}-qavat · Sig'imi {{ c.capacity }}
+                            {% if c.teacher_name %} · Rahbar: {{ c.teacher_name }}{% endif %}
+                        </p>
+                    </div>
+                </div>
+                <div class="flex items-center gap-4 text-sm text-slate-500">
+                    <span class="inline-flex items-center gap-1"><i data-lucide="cctv" class="w-4 h-4"></i> {{ c.camera_count }}</span>
+                    <span class="inline-flex items-center gap-1"><i data-lucide="users" class="w-4 h-4"></i> {{ c.student_count }}</span>
+                    <i data-lucide="chevron-right" class="w-4 h-4 text-brand-600"></i>
+                </div>
+            </a>
+            {% endfor %}
+        </div>
+        {% else %}
+        <div class="px-6 py-12 text-center">
+            <i data-lucide="school" class="w-12 h-12 mx-auto mb-3 text-slate-300"></i>
+            <p class="text-sm text-slate-500 mb-4">Hali sinfxona yo'q</p>
+            <button onclick="addClassroom()"
+                    class="px-4 py-2 text-sm rounded-lg bg-brand-600 text-white hover:bg-brand-700 transition">
+                + Birinchi sinfxonani yaratish
+            </button>
+        </div>
+        {% endif %}
+    </div>
+
+</div>
+
+<!-- ===== Mahallalar boshqaruvi (tuman bo'yicha) ===== -->
+<div class="bg-white rounded-2xl shadow-sm border border-slate-200 mt-6">
+    <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+        <div>
+            <h3 class="font-semibold text-slate-900 inline-flex items-center gap-2">
+                <i data-lucide="map-pin" class="w-5 h-5"></i> Mahallalar
+                <span class="text-xs font-normal text-slate-400">({{ mahallas|length }})</span>
+            </h3>
+            {% if settings.district %}
+            <p class="text-xs text-slate-400 mt-0.5">{{ settings.district }} — o'quvchi qo'shganda tanlanadi</p>
+            {% endif %}
+        </div>
+        {% if settings.district %}
+        <button onclick="addMahalla()"
+                class="inline-flex items-center gap-1.5 text-sm px-3 py-1.5 rounded-lg bg-brand-600 text-white hover:bg-brand-700 transition">
+            <i data-lucide="plus" class="w-4 h-4"></i> Mahalla qo'shish
+        </button>
+        {% endif %}
+    </div>
+
+    {% if not settings.district %}
+    <div class="px-6 py-8 text-center text-sm text-slate-500">
+        <i data-lucide="triangle-alert" class="w-6 h-6 mx-auto mb-2 text-amber-500"></i>
+        Mahalla qo'shish uchun avval
+        <button onclick="openSettings()" class="text-brand-600 font-medium hover:underline">maktab sozlamalarida</button>
+        tumanni belgilang
+    </div>
+    {% elif mahallas %}
+    <div class="p-4 flex flex-wrap gap-2">
+        {% for m in mahallas %}
+        <span class="inline-flex items-center gap-2 pl-3 pr-2 py-1.5 rounded-full bg-slate-100 text-slate-700 text-sm">
+            {{ m.name }}
+            <button onclick="deleteMahalla({{ m.id }}, '{{ m.name }}')"
+                    class="p-0.5 rounded-full hover:bg-red-100 text-slate-400 hover:text-red-500" title="O'chirish">
+                <i data-lucide="x" class="w-3.5 h-3.5"></i>
+            </button>
+        </span>
+        {% endfor %}
+    </div>
+    {% else %}
+    <div class="px-6 py-8 text-center text-sm text-slate-400">
+        <i data-lucide="map-pin" class="w-6 h-6 mx-auto mb-2 text-slate-300"></i>
+        Hali mahalla qo'shilmagan
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// ---- Maktab sozlamalari ----
+function openSettings() {
+    const s = {{ settings|tojson }};
+    Modal.open('Maktab sozlamalari', [
+        { name: 'school_name', label: 'Maktab nomi', type: 'text',
+          value: s.school_name, placeholder: '42-umumiy o\'rta ta\'lim maktabi' },
+        { name: 'school_code', label: 'Maktab kodi', type: 'text',
+          value: s.school_code, placeholder: 'XOR-042' },
+        { name: 'district', label: 'Tuman', type: 'text',
+          value: s.district, placeholder: 'Urganch tumani' },
+        { name: 'director', label: 'Direktor F.I.O', type: 'text',
+          value: s.director, placeholder: 'Ixtiyoriy' },
+        { name: 'server_url', label: 'Server manzili', type: 'text',
+          value: s.server_url, placeholder: 'https://monitoring.xorazm.uz' },
+    ], async (data) => {
+        data.region = s.region;
+        await API.put('/api/settings', data);
+        Toast.ok('Maktab sozlamalari saqlandi');
+        setTimeout(() => location.reload(), 600);
+    }, ['district', 'director']);  // ixtiyoriy maydonlar
+}
+
+// ---- Sinfxona qo'shish (dashboard'dan) ----
+const TEACHERS = {{ teachers | tojson }};
+
+function addClassroom() {
+    const opts = [{ value: '', label: '— Sinf rahbari tanlanmagan —' }];
+    TEACHERS.forEach(t => opts.push({
+        value: String(t.id),
+        label: t.full_name + (t.subject ? ' (' + t.subject + ')' : '')
+    }));
+    Modal.open('Yangi sinfxona', [
+        { name: 'name', label: 'Sinfxona nomi', type: 'text', value: '',
+          placeholder: 'masalan: 7-A' },
+        { name: 'floor', label: 'Qavat', type: 'number', value: 1, min: 1, max: 9 },
+        { name: 'capacity', label: "Sig'imi", type: 'number', value: 30, min: 1, max: 200 },
+        { name: 'teacher_id', label: 'Sinf rahbari (ixtiyoriy)',
+          type: 'select', options: opts, value: '' },
+    ], async (data) => {
+        await API.post('/api/classrooms', data);
+        Toast.ok('Sinfxona qo\'shildi');
+        setTimeout(() => location.reload(), 500);
+    });
+}
+
+// ---- Mahalla boshqaruvi ----
+function addMahalla() {
+    Modal.open('Yangi mahalla', [
+        { name: 'name', label: 'Mahalla nomi', type: 'text', value: '',
+          placeholder: 'masalan: Gulobod MFY' },
+    ], async (data) => {
+        await API.post('/api/mahallas', { name: data.name });
+        Toast.ok('Mahalla qo\'shildi');
+        setTimeout(() => location.reload(), 500);
+    });
+}
+async function deleteMahalla(id, name) {
+    if (!confirm('"' + name + '" mahallasi o\'chirilsinmi?')) return;
+    await API.del('/api/mahallas/' + id);
+    Toast.ok('O\'chirildi');
+    setTimeout(() => location.reload(), 500);
+}
+</script>
+{% endblock %}

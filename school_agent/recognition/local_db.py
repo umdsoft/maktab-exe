@@ -100,6 +100,11 @@ class LocalDatabase(BaseRepository):
     # Sinxronlash intervali (sekundlarda)
     SYNC_INTERVAL = 6 * 60 * 60  # 6 soat
 
+    # Cache memory cap — kuchsiz HW da OOM oldini olish.
+    # 128-d float32 vektor = 512 bayt; 50 MB ≈ 100K shaxs.
+    # Bundan oshsa cache o'chiriladi (har murojaatda decrypt).
+    MAX_CACHE_BYTES = 50 * 1024 * 1024
+
     def __init__(self, db_path: str = "data/local_vectors.db"):
         """
         Lokal bazani yaratish/ochish.
@@ -248,6 +253,20 @@ class LocalDatabase(BaseRepository):
                 matrix = matrix / norms
             else:
                 matrix = np.empty((0, 0), dtype=np.float32)
+
+            # Memory cap tekshiruvi — kuchsiz HW da OOM oldini olish.
+            # Cache hajmi limit dan oshsa, keshlash o'chiriladi
+            # (har murojaat dekript qiladi, lekin RAM xavfsiz).
+            if matrix.nbytes > self.MAX_CACHE_BYTES:
+                self.logger.warning(
+                    f"Vektor cache {matrix.nbytes / 1024 / 1024:.1f} MB "
+                    f"(limit {self.MAX_CACHE_BYTES / 1024 / 1024:.1f} MB) — "
+                    f"keshlash o'chirilmoqda, dekript on-demand"
+                )
+                self._cache_ids = []
+                self._cache_matrix = None
+                self._cache_dirty = True
+                return ids, matrix
 
             self._cache_ids = ids
             self._cache_matrix = matrix

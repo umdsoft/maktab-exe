@@ -196,13 +196,18 @@ def configure_recovery() -> None:
     - 3-xato: 60 sekunddan keyin restart
     """
     import subprocess
+    import os
 
-    cmd = (
-        f'sc failure {SERVICE_NAME} '
-        f'reset= 86400 '
-        f'actions= restart/60000/restart/60000/restart/60000'
-    )
-    subprocess.run(cmd, shell=True, check=False)
+    # Argumentlar ro'yxati — shell=True YO'Q, injection mumkin emas.
+    # `sc.exe` to'liq yo'l bilan — PATH hijacking himoyasi.
+    sc_path = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "sc.exe")
+    cmd_args = [
+        sc_path,
+        "failure", SERVICE_NAME,
+        "reset=", "86400",
+        "actions=", "restart/60000/restart/60000/restart/60000",
+    ]
+    subprocess.run(cmd_args, shell=False, check=False)
 
 
 if __name__ == '__main__':

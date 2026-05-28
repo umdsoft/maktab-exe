@@ -170,12 +170,22 @@ class AutoUpdater:
 
     async def download_update(self) -> Optional[Path]:
         """
-        Yangilash paketini yuklash.
+        Yangilash paketini stream qilib yuklash va on-the-fly hash tekshirish.
+
+        Xavfsizlik:
+            - Hash on-the-fly hisoblanadi (download davomida)
+            - Hash mos kelmasa, fayl darhol o'chiriladi (diskka qolmaydi)
+            - Yomon ZIP kengaytirishga urinish bo'lmaydi
 
         Returns:
-            Path yoki None: Yuklangan fayl yo'li
+            Path yoki None: Imzo tasdiqlangan fayl yo'li (yoki None xato)
         """
         if not self._update_info:
+            return None
+
+        expected_sig = (self._update_info.signature or "").lower()
+        if not expected_sig:
+            self.logger.error("Imzo (SHA-256) topilmadi — yuklash to'xtatildi")
             return None
 
         try:
@@ -187,17 +197,42 @@ class AutoUpdater:
             file_path = self.temp_path / f"update_{self._update_info.version}.zip"
 
             await self.api_client.open()
-            response = await self.api_client._client.get(download_url)
 
-            if response.status_code != 200:
-                self.logger.error(f"Paket yuklashda xato: {response.status_code}")
+            # Stream rejimida yuklab, hash on-the-fly hisoblaymiz.
+            # Bu yomon ZIP butun diskni egallamasligi uchun zarur.
+            sha256 = hashlib.sha256()
+            written = 0
+            max_bytes = 200 * 1024 * 1024  # 200 MB limit
+
+            async with self.api_client._client.stream("GET", download_url) as response:
+                if response.status_code != 200:
+                    self.logger.error(f"Paket yuklashda xato: {response.status_code}")
+                    return None
+
+                with open(file_path, 'wb') as f:
+                    async for chunk in response.aiter_bytes(chunk_size=64 * 1024):
+                        sha256.update(chunk)
+                        f.write(chunk)
+                        written += len(chunk)
+                        if written > max_bytes:
+                            self.logger.error(
+                                f"Paket juda katta (>{max_bytes // (1024*1024)} MB) — to'xtatildi"
+                            )
+                            f.close()
+                            file_path.unlink(missing_ok=True)
+                            return None
+
+            actual_sig = sha256.hexdigest().lower()
+            if actual_sig != expected_sig:
+                self.logger.error(
+                    "Paket imzosi mos kelmadi (download paytida tekshirildi). "
+                    f"Kutilgan: {expected_sig[:16]}…, Olingan: {actual_sig[:16]}…"
+                )
+                # Yomon faylni darhol o'chiramiz
+                file_path.unlink(missing_ok=True)
                 return None
 
-            # Faylga yozish
-            with open(file_path, 'wb') as f:
-                f.write(response.content)
-
-            self.logger.info(f"Paket yuklandi: {file_path}")
+            self.logger.info(f"Paket yuklandi va imzo tasdiqlandi: {file_path}")
             return file_path
 
         except Exception as e:

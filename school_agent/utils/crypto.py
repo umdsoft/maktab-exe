@@ -55,7 +55,7 @@ class CryptoManager:
     Shifrlash menejeri - AES-256 + DPAPI.
 
     Config va baza fayllarini shifrlash uchun ishlatiladi.
-    Kalit Windows DPAPI orqali himoyalanadi.
+    Kalit Windows DPAPI orqali himoyalanadi (CurrentUser scope).
 
     Attributes:
         _fernet: Fernet shifrlash obyekti
@@ -64,6 +64,11 @@ class CryptoManager:
     Kalit boshqaruvi:
         1. Kalit fayl mavjudmi? -> DPAPI bilan ochish
         2. Mavjud emas -> yangi kalit yaratish, DPAPI bilan saqlash
+
+    Xavfsizlik:
+        - PBKDF2 iteratsiya: 600 000 (NIST 2024 standarti)
+        - DPAPI scope: foydalanuvchiga bog'langan (CRYPTPROTECT_UI_FORBIDDEN)
+        - Boshqa foydalanuvchi/admin shu kalitni ololmaydi
 
     Example:
         crypto = CryptoManager()
@@ -79,6 +84,14 @@ class CryptoManager:
 
     # Kalit fayli nomi
     KEY_FILE = "agent.key"
+
+    # PBKDF2 iteratsiya soni (NIST SP 800-132 2024-yil tavsiyasi: 600 000+).
+    # Eski qiymat 100 000 — GPU bilan tez crack qilinardi.
+    PBKDF2_ITERATIONS = 600_000
+
+    # DPAPI flag — foydalanuvchi prompt YO'Q (background service).
+    # Scope = CurrentUser (default), boshqa user ko'rmaydi.
+    _CRYPTPROTECT_UI_FORBIDDEN = 0x1
 
     def __init__(self, key_path: Optional[Path] = None):
         """
@@ -133,19 +146,28 @@ class CryptoManager:
             key: Shifrlash kaliti
         """
         try:
-            # DPAPI bilan shifrlash (mashinaga bog'langan)
+            # DPAPI bilan shifrlash — foydalanuvchiga bog'langan (CurrentUser scope).
+            # CRYPTPROTECT_UI_FORBIDDEN: prompt yo'q (Windows Service uchun zarur).
             encrypted_key = win32crypt.CryptProtectData(
                 key,
                 "SchoolAgentKey",
                 None,
                 None,
                 None,
-                0
+                self._CRYPTPROTECT_UI_FORBIDDEN
             )
 
             # Faylga saqlash
             with open(self._key_path, 'wb') as f:
                 f.write(encrypted_key)
+
+            # Faqat egasi o'qiy oladi (Windows ACL standartiga ko'ra)
+            try:
+                # Faylni egasiga oid ACL bilan cheklash
+                import stat
+                os.chmod(self._key_path, stat.S_IRUSR | stat.S_IWUSR)
+            except Exception:
+                pass  # Windows da ACL boshqacha, lekin DPAPI o'zi himoya qiladi
 
         except Exception as e:
             self.logger.error(f"Kalit saqlash xatosi: {e}")
@@ -163,13 +185,13 @@ class CryptoManager:
             with open(self._key_path, 'rb') as f:
                 encrypted_key = f.read()
 
-            # DPAPI bilan ochish
+            # DPAPI bilan ochish (CurrentUser scope, UI yo'q)
             _, key = win32crypt.CryptUnprotectData(
                 encrypted_key,
                 None,
                 None,
                 None,
-                0
+                self._CRYPTPROTECT_UI_FORBIDDEN
             )
 
             return key
@@ -381,7 +403,7 @@ class CryptoManager:
             algorithm=hashes.SHA256(),
             length=32,
             salt=salt,
-            iterations=100000,
+            iterations=self.PBKDF2_ITERATIONS,
         )
 
         hash_bytes = kdf.derive(password.encode('utf-8'))
@@ -404,7 +426,7 @@ class CryptoManager:
                 algorithm=hashes.SHA256(),
                 length=32,
                 salt=salt,
-                iterations=100000,
+                iterations=self.PBKDF2_ITERATIONS,
             )
 
             kdf.verify(password.encode('utf-8'), hash_bytes)

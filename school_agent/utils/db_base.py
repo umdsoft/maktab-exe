@@ -149,15 +149,17 @@ class BaseRepository(ABC):
     # SQLite ishlash optimizatsiyasi (PRAGMA).
     # WAL: bir vaqtda o'qish/yozish bloklanmaydi (kameralar parallel).
     # NORMAL: fsync kamaytirish - WAL bilan xavfsiz, sezilarli tezroq.
-    # cache_size manfiy = KB (64 MB sahifa keshi).
-    # mmap_size: fayl xotiraga map qilinadi - o'qish tez.
+    # cache_size manfiy = KB (kuchsiz 4GB RAM HW uchun 16 MB sahifa keshi).
+    # mmap_size: fayl xotiraga map qilinadi - o'qish tez (4GB RAM uchun 64 MB).
+    # wal_autocheckpoint: WAL fayl o'sib ketmasligi uchun.
     # busy_timeout: lock kutish (kameralar to'qnashganda).
     _PRAGMAS = (
         "PRAGMA journal_mode=WAL",
         "PRAGMA synchronous=NORMAL",
-        "PRAGMA cache_size=-65536",
+        "PRAGMA cache_size=-16384",       # 16 MB (oldin 64 MB)
         "PRAGMA temp_store=MEMORY",
-        "PRAGMA mmap_size=268435456",
+        "PRAGMA mmap_size=67108864",      # 64 MB (oldin 256 MB)
+        "PRAGMA wal_autocheckpoint=1000", # 1000 sahifa = ~4 MB
         "PRAGMA busy_timeout=5000",
         "PRAGMA foreign_keys=ON",
     )

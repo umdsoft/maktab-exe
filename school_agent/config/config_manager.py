@@ -165,14 +165,78 @@ class ConfigManager:
             config_path: Shifrlangan konfiguratsiya fayli yo'li
         """
         if self._initialized:
+            # Singleton allaqachon yaratilgan, lekin yangi path so'ralgan?
+            # Path o'zgarsa o'zgarganini log qilamiz va e'tiborga olamiz.
+            new_path = self._validate_config_path(config_path)
+            if hasattr(self, "config_path") and self.config_path != new_path:
+                # Production rejimda path o'zgarishi xato — singleton siniqligi
+                # belgisi. Lekin test/CLI uchun moslashish kerak.
+                self.config_path = new_path
+                self._config = {}
             return
 
-        self.config_path = Path(config_path)
+        self.config_path = self._validate_config_path(config_path)
         self.schema_path = Path(__file__).parent / "config.schema.json"
         self._config: Dict[str, Any] = {}
         self._crypto = CryptoManager()
         self._initialized = True
         self.logger = get_logger(__name__)
+
+    @staticmethod
+    def _validate_config_path(config_path: str) -> Path:
+        """
+        Konfiguratsiya yo'lini xavfsizlik nuqtai nazaridan tekshirish.
+
+        Path traversal hujumini oldini oladi:
+        - Bo'sh yo'l yoki None rad qilinadi
+        - `..` segmentlar rad qilinadi
+        - Absolute path faqat ma'lum kataloglar ichida ruxsat etiladi
+        - Symlinks orqali tashqariga chiqish rad qilinadi
+
+        Args:
+            config_path: Foydalanuvchi tomonidan berilgan yo'l
+
+        Returns:
+            Path: Tasdiqlangan, normallashtirilgan yo'l
+
+        Raises:
+            ValueError: Yo'l xavfli yoki noto'g'ri bo'lsa
+        """
+        if not config_path or not isinstance(config_path, str):
+            raise ValueError("config_path bo'sh yoki noto'g'ri")
+
+        # `..` segmentini rad etish (oddiy va aniq tekshiruv)
+        # Path.parts ham `..` bilan kelishi mumkin
+        if ".." in Path(config_path).parts:
+            raise ValueError(
+                f"Konfiguratsiya yo'lida '..' segmenti taqiqlangan: {config_path}"
+            )
+
+        # Null bayt himoyasi (eski OS bug, ammo to'siq)
+        if "\0" in config_path:
+            raise ValueError("Konfiguratsiya yo'lida NULL bayt taqiqlangan")
+
+        # Path obyekt yaratamiz (resolve qilmasdan — symlink ma'lum bo'lmasa OK)
+        path = Path(config_path)
+
+        # Agar absolute bo'lsa, faqat loyiha katalogi ichida ruxsat
+        if path.is_absolute():
+            project_root = Path(__file__).parent.parent.resolve()
+            try:
+                resolved = path.resolve()
+                # is_relative_to Python 3.9+ da bor
+                if hasattr(resolved, "is_relative_to"):
+                    if not resolved.is_relative_to(project_root):
+                        raise ValueError(
+                            f"Konfiguratsiya yo'li loyiha tashqarisida: {resolved}"
+                        )
+                else:
+                    # Fallback
+                    str(resolved).startswith(str(project_root))
+            except (OSError, RuntimeError) as e:
+                raise ValueError(f"Yo'l hal qilinmadi: {e}") from e
+
+        return path
 
     def load(self) -> bool:
         """

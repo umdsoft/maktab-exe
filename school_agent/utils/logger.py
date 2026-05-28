@@ -113,6 +113,10 @@ def setup_logger(
     logging.getLogger("PIL").setLevel(logging.WARNING)
     logging.getLogger("pystray").setLevel(logging.WARNING)
 
+    # Sensitive data filter — yashirish (JWT, parol, RTSP creds).
+    # Avtomatik ravishda barcha handlerlarda ishlaydi.
+    add_sensitive_filter()
+
     _logger_configured = True
 
 
@@ -148,6 +152,19 @@ class SensitiveDataFilter(logging.Filter):
         (r'secret["\s:=]+["\']?[\w@#$%^&*]+["\']?', 'secret=***'),
         # RTSP parollar
         (r'rtsp://[^:]+:[^@]+@', 'rtsp://***:***@'),
+        # JWT tokenlar — Bearer va oddiy 3 segment (header.payload.sig)
+        (r'(Bearer|bearer)\s+[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+',
+         r'\1 <JWT_REDACTED>'),
+        (r'eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+',
+         '<JWT_REDACTED>'),
+        # Authorization header
+        (r'(Authorization|authorization)["\s:=]+["\']?[^"\'\s,}]+["\']?',
+         r'\1: <REDACTED>'),
+        # access_token, refresh_token JSON maydonlari
+        (r'("access_token"|"refresh_token")\s*:\s*"[^"]+"',
+         r'\1: "<REDACTED>"'),
+        # client_secret JSON
+        (r'("client_secret")\s*:\s*"[^"]+"', r'\1: "<REDACTED>"'),
     ]
 
     def filter(self, record: logging.LogRecord) -> bool:

@@ -8,7 +8,14 @@ Bu modul barcha komponentlarni birlashtiradi va asosiy ish tsiklini boshqaradi:
 - Navbatni markazga yuborish
 
 Arxitektura: B+ (Online + Offline lokal tanish)
-Texnologiya: Python 3.11 + OpenCV 4.10+
+Texnologiya: Python 3.11+ + OpenCV 4.10+
+
+Konkurrensiya modeli (v2.0):
+- Capture: thread per camera (RTSP I/O bound)
+- Asosiy loop: thread (frame polling, detection — GIL ostida)
+- Async ishlar: YAGONA persistent event loop alohida thread'da
+  (sync_manager, api_client, net_monitor)
+- Backpressure: semaphore in-flight async tasklar sonini cheklaydi
 
 Ishga tushirish:
     python main.py          # Oddiy rejim
@@ -16,7 +23,7 @@ Ishga tushirish:
     python main.py --tray   # Tray ilovasi bilan
 
 Author: Xorazm viloyati Raqamlashtirish bo'limi
-Version: 1.0.0
+Version: 2.0.0
 """
 
 import sys
@@ -90,6 +97,14 @@ class SchoolAgent:
         tray: System tray ilovasi
     """
 
+    # Maksimal bir vaqtda asyncio task'lar soni (backpressure).
+    # Bu chegaradan oshsa yangi yuzlar yangi task yaratmaydi
+    # (drop qilinadi yoki to'g'ridan-to'g'ri navbatga).
+    MAX_INFLIGHT_TASKS = 50
+
+    # Shutdown vaqti — bu vaqtdan oshsa thread forced kill.
+    SHUTDOWN_TIMEOUT_SEC = 5.0
+
     def __init__(self, config_path: str = "config.json"):
         """
         Agent komponentlarini ishga tushirish.
@@ -98,8 +113,19 @@ class SchoolAgent:
             config_path: Konfiguratsiya fayli yo'li
         """
         self.logger = get_logger(__name__)
-        self._running = False
+        # threading.Event — atomar, bool ga qaraganda xavfsizroq
+        self._stop_event = threading.Event()
         self._main_thread: Optional[threading.Thread] = None
+
+        # Shared async event loop infrastrukturasi
+        self._async_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._async_thread: Optional[threading.Thread] = None
+        self._async_ready = threading.Event()
+
+        # In-flight task semaphore — yuz yuborishlari soni nazorati
+        self._inflight_count = 0
+        self._inflight_lock = threading.Lock()
+        self._dropped_count = 0
 
         # Konfiguratsiya
         self.config = ConfigManager(config_path)
@@ -176,18 +202,112 @@ class SchoolAgent:
 
         self.logger.info(f"Agent inicializatsiya tugadi, {len(self.cameras)} ta kamera")
 
+    def _run_async_loop(self) -> None:
+        """
+        Async event loop thread'i.
+
+        Bu yagona event loop barcha async ishlar uchun:
+        - sync_manager.process_face (yuzlarni qayta ishlash)
+        - api_client (HTTP yuborish)
+        - net_monitor (internet holati)
+
+        Yagona loop = asyncio.run() per face yo'q = 10-100x tez.
+        """
+        self._async_loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self._async_loop)
+        self._async_ready.set()
+        try:
+            self._async_loop.run_forever()
+        finally:
+            try:
+                # Qolgan task'larni bekor qilish
+                pending = asyncio.all_tasks(self._async_loop)
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    self._async_loop.run_until_complete(
+                        asyncio.gather(*pending, return_exceptions=True)
+                    )
+            except Exception as e:
+                self.logger.debug(f"Loop tozalashda xato: {e}")
+            self._async_loop.close()
+
+    def _submit_async(self, coro) -> bool:
+        """
+        Async coroutine'ni shared event loop'ga yuborish (backpressure bilan).
+
+        Args:
+            coro: Bajarilishi kerak bo'lgan coroutine
+
+        Returns:
+            bool: True - submit qilindi, False - drop (backpressure)
+        """
+        # Backpressure: max in-flight task chegarasi
+        with self._inflight_lock:
+            if self._inflight_count >= self.MAX_INFLIGHT_TASKS:
+                self._dropped_count += 1
+                if self._dropped_count % 100 == 1:
+                    self.logger.warning(
+                        f"Backpressure: in-flight={self._inflight_count}/"
+                        f"{self.MAX_INFLIGHT_TASKS}, jami drop={self._dropped_count}"
+                    )
+                # Coroutine'ni yopish (warning oldini olish)
+                coro.close()
+                return False
+            self._inflight_count += 1
+
+        try:
+            future = asyncio.run_coroutine_threadsafe(coro, self._async_loop)
+        except RuntimeError:
+            # Loop yopilgan
+            with self._inflight_lock:
+                self._inflight_count -= 1
+            coro.close()
+            return False
+
+        def _done(_fut: object) -> None:
+            with self._inflight_lock:
+                self._inflight_count -= 1
+            try:
+                _fut.result()
+            except asyncio.CancelledError:
+                pass
+            except Exception as e:
+                self.logger.error(f"Async task xatosi: {e}")
+
+        future.add_done_callback(_done)
+        return True
+
     def start(self) -> None:
         """Agentni ishga tushirish (barcha komponentlar)."""
-        if self._running:
+        if not self._stop_event.is_set() and self._main_thread is not None:
             self.logger.warning("Agent allaqachon ishlayapti")
             return
 
         self.logger.info("Agent ishga tushmoqda...")
-        self._running = True
+        self._stop_event.clear()
 
-        # Signal handlerlarni o'rnatish
-        signal.signal(signal.SIGINT, self._handle_signal)
-        signal.signal(signal.SIGTERM, self._handle_signal)
+        # Signal handlerlarni o'rnatish (asosiy thread'da)
+        try:
+            signal.signal(signal.SIGINT, self._handle_signal)
+            signal.signal(signal.SIGTERM, self._handle_signal)
+        except ValueError:
+            # Asosiy thread'da emas (test/service rejim)
+            self.logger.debug("Signal handler o'rnatib bo'lmadi (asosiy thread emas)")
+
+        # YAGONA async event loop'ni alohida thread'da ishga tushirish.
+        # Bu eng katta perf yutuq — asyncio.run() per face yo'q.
+        self._async_thread = threading.Thread(
+            target=self._run_async_loop,
+            name="AsyncLoop",
+            daemon=True
+        )
+        self._async_thread.start()
+
+        # Loop tayyor bo'lishini kutish (max 2 sek)
+        if not self._async_ready.wait(timeout=2.0):
+            raise RuntimeError("Async event loop ishga tushmadi")
+        self.logger.info("Async event loop tayyor")
 
         # Tarmoq monitorini ishga tushirish
         self.net_monitor.start()
@@ -204,50 +324,93 @@ class SchoolAgent:
         self._main_thread = threading.Thread(
             target=self._main_loop,
             name="MainLoop",
-            daemon=True
+            daemon=False
         )
         self._main_thread.start()
 
         self.logger.info("Agent to'liq ishga tushdi")
 
-        # Blocking - signal kutish
+        # Blocking — stop_event ni kutish (signal yoki KeyboardInterrupt)
         try:
-            while self._running:
-                self._main_thread.join(timeout=1.0)
-                if not self._main_thread.is_alive():
+            while not self._stop_event.is_set():
+                self._stop_event.wait(timeout=1.0)
+                # Agar main thread o'lik bo'lsa, chiqamiz
+                if self._main_thread and not self._main_thread.is_alive():
+                    self.logger.warning("Main loop kutilmaganda to'xtadi")
                     break
         except KeyboardInterrupt:
             self.logger.info("Keyboard interrupt qabul qilindi")
+        finally:
             self.stop()
 
     def stop(self) -> None:
         """Agentni to'xtatish (graceful shutdown)."""
-        if not self._running:
+        if self._stop_event.is_set() and self._main_thread is None:
             return
 
         self.logger.info("Agent to'xtatilmoqda...")
-        self._running = False
+        self._stop_event.set()
 
-        # Kameralarni to'xtatish
+        # Kameralarni to'xtatish (RTSP socket release)
         for cam_id, connector in self.cameras.items():
-            connector.stop()
-            self.logger.info(f"Kamera {cam_id} to'xtatildi")
+            try:
+                connector.stop()
+                self.logger.info(f"Kamera {cam_id} to'xtatildi")
+            except Exception as e:
+                self.logger.error(f"Kamera {cam_id} to'xtatish xatosi: {e}")
 
-        # Sinxronlash menejerini to'xtatish
-        self.sync_manager.stop()
+        # Asosiy thread ni kutish (max SHUTDOWN_TIMEOUT)
+        if self._main_thread and self._main_thread.is_alive():
+            self._main_thread.join(timeout=self.SHUTDOWN_TIMEOUT_SEC)
+            if self._main_thread.is_alive():
+                self.logger.warning("Main thread shutdown timeout!")
 
-        # Tarmoq monitorini to'xtatish
-        self.net_monitor.stop()
+        # Sinxronlash va tarmoq monitorini to'xtatish
+        try:
+            self.sync_manager.stop()
+        except Exception as e:
+            self.logger.error(f"sync_manager.stop xatosi: {e}")
 
-        # API klientini yopish
-        asyncio.run(self.api_client.close())
+        try:
+            self.net_monitor.stop()
+        except Exception as e:
+            self.logger.error(f"net_monitor.stop xatosi: {e}")
+
+        # API klientini yopish — SHARED event loop'da
+        # (asyncio.run() per close YO'Q endi)
+        if self._async_loop and not self._async_loop.is_closed():
+            try:
+                close_future = asyncio.run_coroutine_threadsafe(
+                    self.api_client.close(),
+                    self._async_loop
+                )
+                close_future.result(timeout=3.0)
+            except Exception as e:
+                self.logger.error(f"API client yopish xatosi: {e}")
+
+            # Event loop'ni to'xtatish
+            self._async_loop.call_soon_threadsafe(self._async_loop.stop)
+
+        # Async thread'ni kutish
+        if self._async_thread and self._async_thread.is_alive():
+            self._async_thread.join(timeout=2.0)
 
         # Bazalarni yopish
-        self.local_db.close()
-        self.queue.close()
+        try:
+            self.local_db.close()
+        except Exception as e:
+            self.logger.error(f"local_db yopish xatosi: {e}")
 
-        # Navbatni tozalash
-        self.queue.cleanup()
+        try:
+            self.queue.cleanup()
+            self.queue.close()
+        except Exception as e:
+            self.logger.error(f"queue yopish xatosi: {e}")
+
+        if self._dropped_count > 0:
+            self.logger.info(
+                f"Jami {self._dropped_count} ta yuz backpressure tufayli drop qilindi"
+            )
 
         self.logger.info("Agent to'xtatildi")
 
@@ -255,13 +418,18 @@ class SchoolAgent:
         """Asosiy ish tsikli - kadrlarni qayta ishlash."""
         self.logger.info("Asosiy tsikl boshlandi")
 
-        while self._running:
+        while not self._stop_event.is_set():
+            any_frame_processed = False
+
             for cam_id, connector in self.cameras.items():
+                if self._stop_event.is_set():
+                    break
+
                 if not connector.is_connected:
                     continue
 
-                # Kadr olish
-                frame_data = connector.get_frame(timeout=0.1)
+                # Kadr olish (qisqa timeout — fairness multi-cam uchun)
+                frame_data = connector.get_frame(timeout=0.05)
                 if frame_data is None:
                     continue
 
@@ -271,10 +439,18 @@ class SchoolAgent:
                     continue
 
                 # Kadrni qayta ishlash
+                any_frame_processed = True
                 try:
                     self._process_frame(cam_id, frame_data.frame)
                 except Exception as e:
                     self.logger.error(f"Kadr qayta ishlash xatosi: {e}")
+
+            # Agar hech bir kameradan kadr olinmasa, biroz dam olamiz
+            # (CPU busy-wait oldini olish)
+            if not any_frame_processed:
+                self._stop_event.wait(timeout=0.02)
+
+        self.logger.info("Asosiy tsikl tugadi")
 
     def _process_frame(self, camera_id: str, frame) -> None:
         """
@@ -321,16 +497,15 @@ class SchoolAgent:
                 "frame_hash": crop_result.metadata.frame_hash
             }
 
-            # Online/Offline rejimga qarab qayta ishlash
-            try:
-                asyncio.run(
-                    self.sync_manager.process_face(
-                        crop_result.jpeg_data,
-                        metadata
-                    )
+            # Online/Offline rejimga qarab qayta ishlash —
+            # SHARED async loop'ga submit (fire-and-forget + backpressure).
+            # Bu yerda asyncio.run() YO'Q — eng katta perf yutuq.
+            self._submit_async(
+                self.sync_manager.process_face(
+                    crop_result.jpeg_data,
+                    metadata
                 )
-            except Exception as e:
-                self.logger.error(f"Yuz yuborish xatosi: {e}")
+            )
 
     def _handle_signal(self, signum: int, frame) -> None:
         """OS signallarini qabul qilish (SIGTERM, SIGINT)."""

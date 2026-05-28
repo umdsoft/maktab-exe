@@ -86,7 +86,7 @@ school_agent/
 ├── recognition/
 │   ├── offline_sface.py    # SFace embedding (offline)
 │   └── local_db.py         # Shifrlangan lokal vektor baza
-├── queue/
+├── face_queue/
 │   └── local_queue.py      # SQLite persist-queue
 ├── network/
 │   ├── api_client.py       # Markaz API (httpx, JWT)

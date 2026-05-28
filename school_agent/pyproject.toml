@@ -55,7 +55,7 @@ fixable = ["ALL"]
 unfixable = []
 
 [tool.ruff.lint.isort]
-known-first-party = ["config", "camera", "detection", "recognition", "queue", "network", "updater", "tray", "utils", "gui"]
+known-first-party = ["config", "camera", "detection", "recognition", "face_queue", "network", "updater", "tray", "utils", "gui", "school", "web"]
 
 [tool.ruff.format]
 # Use double quotes for strings

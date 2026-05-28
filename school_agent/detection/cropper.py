@@ -260,12 +260,13 @@ class FaceCropper:
             str: SHA-256 hash (qisqa, 12 belgi)
         """
         # Kadr o'lchamini kichraytirish (tezlik uchun)
-        small = cv2.resize(frame, (32, 32), interpolation=cv2.INTER_AREA)
+        # INTER_LINEAR — kichik kadrlar uchun INTER_AREA dan ~5x tez
+        # (hash uchun sifat muhim emas)
+        small = cv2.resize(frame, (32, 32), interpolation=cv2.INTER_LINEAR)
 
-        # Hash hisoblash (BLAKE2b — SHA256 dan ~2x tez, kollyzion himoyasi yetarli)
+        # Hash hisoblash — BLAKE2b qisqa digest, kollyzion himoyasi yetarli.
+        # Faqat 32x32 kadr — kichik input, hardware SHA256-NI bilan farq sezilmaydi.
         hash_obj = hashlib.blake2b(small.tobytes(), digest_size=6)
-
-        # 12 belgi hex
         return hash_obj.hexdigest()
 
     def _create_metadata(

@@ -30,6 +30,7 @@ Version: 1.0.0
 
 from pathlib import Path
 from functools import wraps
+from typing import Optional
 
 import time
 from datetime import datetime, date
@@ -209,7 +210,46 @@ def create_app(db_path: str = _DEFAULT_DB) -> Flask:
     app.config["REPO"] = repo
 
     # Rasm papkasi - baza yonida (testlar izolyatsiyasi uchun)
-    photo_dir = Path(db_path).parent / "photos"
+    # `.resolve()` symlink/`..` himoyasi — _safe_photo_path() shuni asos qiladi
+    photo_dir = (Path(db_path).parent / "photos").resolve()
+    photo_dir.mkdir(parents=True, exist_ok=True)
+    _safe_root = photo_dir  # closure uchun lokal
+
+    def _safe_photo_path(filename: str) -> Optional[Path]:
+        """
+        Xavfsiz photo path yaratish.
+
+        - `..` taqiqlangan
+        - Symlink orqali tashqariga chiqish taqiqlangan
+        - `photo_dir` ichida ekanligi tasdiqlangan
+
+        Args:
+            filename: Toza fayl nomi (masalan, "42.jpg" yoki "t1.jpg")
+
+        Returns:
+            Path yoki None: Xavfsiz bo'lsa Path, bo'lmasa None
+        """
+        # Asosiy xavfsizlik tekshiruvi
+        if not filename or ".." in filename or "/" in filename or "\\" in filename:
+            return None
+        if "\0" in filename:
+            return None
+
+        candidate = (_safe_root / filename).resolve()
+        # `is_relative_to` Python 3.9+
+        try:
+            if not candidate.is_relative_to(_safe_root):
+                return None
+        except AttributeError:
+            # Eski Python (kerak emas, lekin defensive)
+            if not str(candidate).startswith(str(_safe_root)):
+                return None
+
+        # Symlink himoyasi — fayl mavjud bo'lsa, symlink emasligini tekshirish
+        if candidate.is_symlink():
+            return None
+
+        return candidate
 
     # =================================================
     # Sahifa route'lari
@@ -589,8 +629,11 @@ def create_app(db_path: str = _DEFAULT_DB) -> Flask:
         if size > _MAX_PHOTO_BYTES:
             return _json_err("Rasm hajmi 8 MB dan oshmasligi kerak")
 
-        photo_dir.mkdir(parents=True, exist_ok=True)
-        photo_path = photo_dir / f"{sid}.jpg"
+        # Xavfsiz path — symlink/traversal himoyasi
+        photo_path = _safe_photo_path(f"{sid}.jpg")
+        if photo_path is None:
+            return _json_err("Noto'g'ri fayl yo'li", 400)
+
         file.save(str(photo_path))
 
         # Vektor yaratishga urinish (modellar bo'lsa)
@@ -603,8 +646,8 @@ def create_app(db_path: str = _DEFAULT_DB) -> Flask:
     @app.get("/api/students/<int:sid>/photo")
     def api_get_photo(sid: int):
         """O'quvchi rasmini ko'rsatish."""
-        photo_path = photo_dir / f"{sid}.jpg"
-        if not photo_path.exists():
+        photo_path = _safe_photo_path(f"{sid}.jpg")
+        if photo_path is None or not photo_path.exists():
             abort(404)
         return send_file(str(photo_path), mimetype="image/jpeg")
 
@@ -673,8 +716,9 @@ def create_app(db_path: str = _DEFAULT_DB) -> Flask:
         if size > _MAX_PHOTO_BYTES:
             return _json_err("Rasm hajmi 8 MB dan oshmasligi kerak")
 
-        photo_dir.mkdir(parents=True, exist_ok=True)
-        photo_path = photo_dir / f"t{tid}.jpg"
+        photo_path = _safe_photo_path(f"t{tid}.jpg")
+        if photo_path is None:
+            return _json_err("Noto'g'ri fayl yo'li", 400)
         file.save(str(photo_path))
 
         has_vector = _try_generate_vector(photo_path, f"TCH-{tid:04d}")
@@ -685,8 +729,8 @@ def create_app(db_path: str = _DEFAULT_DB) -> Flask:
     @app.get("/api/teachers/<int:tid>/photo")
     def api_get_teacher_photo(tid: int):
         """O'qituvchi rasmini ko'rsatish."""
-        photo_path = photo_dir / f"t{tid}.jpg"
-        if not photo_path.exists():
+        photo_path = _safe_photo_path(f"t{tid}.jpg")
+        if photo_path is None or not photo_path.exists():
             abort(404)
         return send_file(str(photo_path), mimetype="image/jpeg")
 

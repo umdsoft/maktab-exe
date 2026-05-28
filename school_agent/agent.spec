@@ -36,7 +36,7 @@ a = Analysis(
     # Qo'shimcha qidiruv yo'llari
     pathex=[str(PROJECT_ROOT)],
 
-    # Ma'lumot fayllari (modellar, ikonlar, config)
+    # Ma'lumot fayllari (modellar, ikonlar, config, web shabloni)
     datas=[
         # ONNX modellar
         ('assets/models/face_detection_yunet_2023mar.onnx', 'assets/models'),
@@ -50,6 +50,10 @@ a = Analysis(
 
         # Konfiguratsiya sxemasi
         ('config/config.schema.json', 'config'),
+
+        # Web UI shabloni va static fayllar (v2)
+        ('web/templates', 'web/templates'),
+        ('web/static', 'web/static'),
     ],
 
     # Yashirin importlar (dinamik yuklanadigan modullar)
@@ -69,6 +73,7 @@ a = Analysis(
         'win32serviceutil',
         'win32event',
         'servicemanager',
+        'win32crypt',  # DPAPI shifrlash uchun
 
         # Pystray backends
         'pystray._win32',
@@ -99,6 +104,28 @@ a = Analysis(
 
         # Logging
         'logging.handlers',
+
+        # Flask + web UI (v2)
+        'flask',
+        'jinja2',
+        'werkzeug',
+        'webview',
+
+        # psutil (Sessiya 5 — watchdog/metrics)
+        'psutil',
+
+        # Loyiha modullari (v2 - core paketi)
+        'core',
+        'core.frame_bus',
+        'core.metrics',
+        'core.watchdog',
+        'web.app',
+        'web.security',
+        'web.photo_storage',
+        'face_queue',
+        'face_queue.local_queue',
+        'school',
+        'school.school_repository',
     ],
 
     # Excludes (keraksiz modullar)

@@ -162,7 +162,73 @@ def main() -> int:
     assert "max_bytes" in au_src
     ok("Stream download, on-the-fly SHA256, hajm limit")
 
-    print("\n=== BARCHA SMOKE TESTLAR OK (12/12) ===")
+    # === V2 (Sessiya 1-6) qo'shimcha ===
+
+    # 13. FrameBus
+    section(13, "FrameBus (Sessiya 2)")
+    from core.frame_bus import get_frame_bus
+    bus = get_frame_bus()
+    bus.publish("smoke-cam", np.zeros((10, 10, 3), dtype=np.uint8))
+    assert bus.get_latest("smoke-cam") is not None
+    ok("FrameBus pub/sub ishladi")
+
+    # 14. net_monitor shared loop
+    section(14, "net_monitor shared loop API")
+    from network.net_monitor import NetworkMonitor
+    import inspect
+    sig = inspect.signature(NetworkMonitor.start)
+    assert "loop" in sig.parameters
+    ok("start(loop=) parametr mavjud")
+
+    # 15. sync_manager set_event_loop
+    section(15, "sync_manager shared loop API")
+    from network.sync_manager import SyncManager
+    assert hasattr(SyncManager, "set_event_loop")
+    ok("SyncManager.set_event_loop() bor")
+
+    # 16. Web security
+    section(16, "Web security install")
+    from web.security import SessionAuth, CSRFProtection, RateLimiter, install_security
+    assert SessionAuth.DEFAULT_PASSWORD == "admin123"
+    assert CSRFProtection.HEADER_NAME == "X-CSRF-Token"
+    ok("SessionAuth, CSRF, RateLimiter, install_security mavjud")
+
+    # 17. JPEG queue disk encryption
+    section(17, "JPEG queue disk shifrlash")
+    from face_queue.local_queue import LocalQueue
+    import tempfile as _tmp
+    with _tmp.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        q = LocalQueue(db_path=os.path.join(td, "q.db"), store_on_disk=True)
+        assert q.store_on_disk is True
+        assert q._crypto is not None
+        q.close()
+    ok("store_on_disk=True default, Crypto bor")
+
+    # 18. Photo storage encryption
+    section(18, "Photo storage Fernet shifrlash")
+    from web.photo_storage import get_photo_storage
+    ps = get_photo_storage()
+    assert ps.encryption_enabled is True
+    ok("PhotoStorage.encryption_enabled = True")
+
+    # 19. Metrics + Watchdog
+    section(19, "Core metrics + watchdog")
+    from core.metrics import get_metrics
+    from core.watchdog import Watchdog, TaskSupervisor
+    m = get_metrics().get_all()
+    assert "uptime_seconds" in m
+    assert "system" in m
+    ok("MetricsRegistry, Watchdog, TaskSupervisor mavjud")
+
+    # 20. Agent stats API
+    section(20, "SchoolAgent stats + watchdog integratsiyasi")
+    from main import SchoolAgent
+    assert hasattr(SchoolAgent, "get_stats")
+    assert hasattr(SchoolAgent, "_on_high_ram")
+    assert hasattr(SchoolAgent, "_on_high_disk")
+    ok("get_stats, _on_high_ram, _on_high_disk mavjud")
+
+    print("\n=== BARCHA SMOKE TESTLAR OK (20/20) ===")
     return 0
 
 

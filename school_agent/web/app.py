@@ -92,9 +92,11 @@ def _mjpeg_generator(rtsp: str):
     """
     RTSP oqimni MJPEG (multipart) ko'rinishida uzatish.
 
-    OpenCV orqali kadrlarni o'qiydi va brauzerga <img> uchun
-    multipart/x-mixed-replace formatda yuboradi. Resurs himoyasi:
-    FPS cheklash va maksimal davomiylik.
+    YANGI ARXITEKTURA (v2):
+        1. Avval FrameBus'dan o'qishga harakat qiladi (agent ishlayotgan bo'lsa)
+           — kamera bir marta ochiladi, N ta viewer bittadan oladi.
+        2. Agar bus'da bu kamera kadrlari yo'q (agent yo'q yoki sozlamalar UI
+           rejim) — fallback: o'zi cv2.VideoCapture ochadi (legacy).
 
     Args:
         rtsp: RTSP URL
@@ -103,7 +105,32 @@ def _mjpeg_generator(rtsp: str):
         bytes: multipart JPEG kadr bo'laklari
     """
     import cv2  # lazy import - testlar uchun og'ir bo'lmasin
+    from core.frame_bus import get_frame_bus
 
+    encode_params = [cv2.IMWRITE_JPEG_QUALITY, _STREAM_JPEG_QUALITY]
+    frame_interval = 1.0 / _STREAM_FPS
+
+    # Avval shared frame bus dan o'qishga urinish (agent ishlayotgan bo'lsa)
+    bus = get_frame_bus()
+    if bus.get_latest(rtsp) is not None:
+        logger.debug(f"MJPEG: frame_bus rejimi ({rtsp[:30]}...)")
+        try:
+            for frame in bus.subscribe(rtsp, max_duration=_STREAM_MAX_SECONDS):
+                ok, buf = cv2.imencode(".jpg", frame, encode_params)
+                if not ok:
+                    continue
+                yield (
+                    b"--frame\r\n"
+                    b"Content-Type: image/jpeg\r\n\r\n"
+                    + buf.tobytes() + b"\r\n"
+                )
+                time.sleep(frame_interval)
+        except (GeneratorExit, Exception) as e:  # noqa: B014
+            logger.debug(f"frame_bus MJPEG tugadi: {e}")
+        return
+
+    # Fallback: agent ishlamayapti — direct RTSP (legacy)
+    logger.debug(f"MJPEG: legacy direct RTSP ({rtsp[:30]}...)")
     cap = cv2.VideoCapture(rtsp, cv2.CAP_FFMPEG)
     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
@@ -113,8 +140,6 @@ def _mjpeg_generator(rtsp: str):
             return
 
         start = time.time()
-        frame_interval = 1.0 / _STREAM_FPS
-        encode_params = [cv2.IMWRITE_JPEG_QUALITY, _STREAM_JPEG_QUALITY]
 
         while time.time() - start < _STREAM_MAX_SECONDS:
             ok, frame = cap.read()

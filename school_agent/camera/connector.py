@@ -40,6 +40,7 @@ import numpy as np
 
 from config.config_manager import CameraConfig
 from utils.logger import get_logger
+from core.frame_bus import get_frame_bus
 
 
 class ConnectionState(Enum):
@@ -318,6 +319,16 @@ class CameraConnector:
                         pass
 
                 self._frame_queue.put_nowait(frame_data)
+
+                # Frame Bus'ga ham publish — MJPEG viewer'lar shu yerdan o'qiydi
+                # (kamera bir marta ochiladi, N ta viewer bittadan oladi).
+                # 2 ta key: camera_id (agent uchun) + rtsp URL (web uchun).
+                try:
+                    bus = get_frame_bus()
+                    bus.publish(self.config.id, frame)
+                    bus.publish(self.config.rtsp, frame)
+                except Exception as e:
+                    self.logger.debug(f"Frame bus publish xatosi: {e}")
 
             except Exception as e:
                 self.logger.error(f"Kamera {self.config.id} kadr olish xatosi: {e}")

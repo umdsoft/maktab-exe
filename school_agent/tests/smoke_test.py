@@ -110,7 +110,7 @@ def main() -> int:
     # Windows da SQLite lock muammosini hisobga olib ignore_cleanup_errors
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         db = os.path.join(td, "test.db")
-        app = create_app(db_path=db)
+        app = create_app(db_path=db, enable_security=False)
         with app.test_client() as c:
             r = c.get("/api/students/999/photo")
             assert r.status_code == 404

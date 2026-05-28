@@ -33,8 +33,8 @@ def repo():
 
 @pytest.fixture
 def client(repo):
-    """Flask test client (repo bilan)."""
-    app = create_app(str(repo.db_path))
+    """Flask test client (repo bilan, auth o'chirilgan)."""
+    app = create_app(str(repo.db_path), enable_security=False)
     app.config["TESTING"] = True
     with app.test_client() as c:
         yield c

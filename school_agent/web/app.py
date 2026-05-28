@@ -42,6 +42,7 @@ from flask import (
 
 from school.school_repository import SchoolRepository, WEEKDAYS
 from utils.logger import get_logger
+from web.security import install_security
 
 logger = get_logger(__name__)
 
@@ -215,12 +216,14 @@ def _try_generate_vector(image_path: Path, person_id: str) -> bool:
         return False
 
 
-def create_app(db_path: str = _DEFAULT_DB) -> Flask:
+def create_app(db_path: str = _DEFAULT_DB, enable_security: bool = True) -> Flask:
     """
     Flask ilovasini yaratish (app factory).
 
     Args:
         db_path: SchoolRepository SQLite fayli yo'li
+        enable_security: True — auth + CSRF + rate limit + headers o'rnatish.
+                         False — testlar uchun (auth siz).
 
     Returns:
         Flask: Sozlangan ilova
@@ -239,6 +242,15 @@ def create_app(db_path: str = _DEFAULT_DB) -> Flask:
     photo_dir = (Path(db_path).parent / "photos").resolve()
     photo_dir.mkdir(parents=True, exist_ok=True)
     _safe_root = photo_dir  # closure uchun lokal
+
+    # Xavfsizlik o'rnatish — Sessiya 3 yangiligi.
+    # Test rejimida (enable_security=False) o'tkazib yuboriladi.
+    if enable_security:
+        data_dir = str(Path(db_path).parent)
+        try:
+            install_security(app, data_dir)
+        except Exception as e:
+            logger.error(f"Xavfsizlik o'rnatilmadi: {e}")
 
     def _safe_photo_path(filename: str) -> Optional[Path]:
         """

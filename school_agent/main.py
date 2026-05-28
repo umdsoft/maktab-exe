@@ -56,6 +56,8 @@ from network.api_client import APIClient
 from network.net_monitor import NetworkMonitor
 from network.sync_manager import SyncManager
 from utils.logger import setup_logger, get_logger
+from core.metrics import get_metrics
+from core.watchdog import Watchdog
 
 # Opsional importlar
 try:
@@ -205,6 +207,19 @@ class SchoolAgent:
         # Updater va Tray (opsional)
         self.updater = None
         self.tray = None
+
+        # Watchdog — RAM/disk monitoring + self-healing
+        self.watchdog = Watchdog(
+            ram_threshold_percent=80.0,
+            disk_threshold_percent=90.0,
+            check_interval_sec=10.0,
+            on_high_ram=self._on_high_ram,
+            on_high_disk=self._on_high_disk,
+        )
+
+        # Metrika provider — agentning o'z statistikasi
+        get_metrics().register_provider("agent", self.get_stats)
+        get_metrics().register_provider("queue", self._queue_stats)
 
         self.logger.info(f"Agent inicializatsiya tugadi, {len(self.cameras)} ta kamera")
 
@@ -393,6 +408,9 @@ class SchoolAgent:
         )
         self._stats_thread.start()
 
+        # Watchdog (RAM/disk monitoring)
+        self.watchdog.start()
+
         self.logger.info("Agent to'liq ishga tushdi")
 
         # Blocking — stop_event ni kutish (signal yoki KeyboardInterrupt)
@@ -415,6 +433,12 @@ class SchoolAgent:
 
         self.logger.info("Agent to'xtatilmoqda...")
         self._stop_event.set()
+
+        # Watchdog to'xtatish
+        try:
+            self.watchdog.stop()
+        except Exception as e:
+            self.logger.error(f"Watchdog stop xatosi: {e}")
 
         # Kameralarni to'xtatish (RTSP socket release)
         for cam_id, connector in self.cameras.items():
@@ -576,6 +600,42 @@ class SchoolAgent:
         """OS signallarini qabul qilish (SIGTERM, SIGINT)."""
         self.logger.info(f"Signal qabul qilindi: {signum}")
         self.stop()
+
+    # ============================================================
+    # Watchdog callbacks
+    # ============================================================
+
+    def _on_high_ram(self, ram_percent: float) -> None:
+        """RAM kritik — backpressure kuchaytirish."""
+        # MAX_INFLIGHT ni vaqtincha pasaytirish
+        old = self.MAX_INFLIGHT_TASKS
+        new = max(10, old // 2)
+        if new != old:
+            self.MAX_INFLIGHT_TASKS = new
+            self.logger.warning(
+                f"RAM bosimi tufayli backpressure kuchaytirildi: "
+                f"max_inflight {old} -> {new}"
+            )
+
+    def _on_high_disk(self, disk_percent: float) -> None:
+        """Disk to'la — eski navbat yozuvlarini majburiy tozalash."""
+        try:
+            self.logger.warning("Disk to'la — majburiy queue cleanup")
+            self.queue.cleanup()
+        except Exception as e:
+            self.logger.error(f"Majburiy cleanup xatosi: {e}")
+
+    def _queue_stats(self) -> Dict[str, int]:
+        """Queue statistika metrika provider'i."""
+        try:
+            stats = self.queue.get_stats()
+            # Faqat int/str maydonlar
+            return {
+                k: v for k, v in stats.items()
+                if isinstance(v, (int, float, str, bool))
+            }
+        except Exception as e:
+            return {"error": str(e)}
 
 
 def parse_args() -> argparse.Namespace:

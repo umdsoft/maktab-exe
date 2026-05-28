@@ -215,6 +215,60 @@
     </div>
     {% endif %}
 </div>
+
+<!-- ===== Tizim monitoring (Sessiya 5 - real-time) ===== -->
+<div class="bg-white rounded-2xl shadow-sm mt-6" id="metricsCard">
+    <div class="px-6 py-4 border-b flex items-center justify-between">
+        <div class="flex items-center gap-2">
+            <i data-lucide="activity" class="w-5 h-5 text-emerald-500"></i>
+            <h3 class="text-base font-semibold text-slate-700">Tizim monitoring</h3>
+            <span class="text-xs text-slate-400" id="metricsUpdated">—</span>
+        </div>
+        <span class="text-xs text-slate-400">Har 5 sek yangilanadi</span>
+    </div>
+    <div class="p-6 grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div class="p-3 rounded-xl bg-slate-50">
+            <div class="text-xs text-slate-500">RAM</div>
+            <div class="text-xl font-bold text-slate-700" id="m_ram">—</div>
+            <div class="text-xs text-slate-400" id="m_ram_mb">—</div>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-50">
+            <div class="text-xs text-slate-500">CPU</div>
+            <div class="text-xl font-bold text-slate-700" id="m_cpu">—</div>
+            <div class="text-xs text-slate-400" id="m_cpu_sys">—</div>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-50">
+            <div class="text-xs text-slate-500">Disk</div>
+            <div class="text-xl font-bold text-slate-700" id="m_disk">—</div>
+            <div class="text-xs text-slate-400">band</div>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-50">
+            <div class="text-xs text-slate-500">Uptime</div>
+            <div class="text-xl font-bold text-slate-700" id="m_uptime">—</div>
+            <div class="text-xs text-slate-400">sek</div>
+        </div>
+        <div class="p-3 rounded-xl bg-blue-50">
+            <div class="text-xs text-blue-600">In-flight</div>
+            <div class="text-xl font-bold text-blue-700" id="m_inflight">—</div>
+            <div class="text-xs text-blue-500" id="m_inflight_max">—</div>
+        </div>
+        <div class="p-3 rounded-xl bg-emerald-50">
+            <div class="text-xs text-emerald-600">Yuborilgan</div>
+            <div class="text-xl font-bold text-emerald-700" id="m_submitted">—</div>
+            <div class="text-xs text-emerald-500" id="m_completed">—</div>
+        </div>
+        <div class="p-3 rounded-xl bg-amber-50">
+            <div class="text-xs text-amber-600">Drop</div>
+            <div class="text-xl font-bold text-amber-700" id="m_dropped">—</div>
+            <div class="text-xs text-amber-500" id="m_failed">—</div>
+        </div>
+        <div class="p-3 rounded-xl bg-purple-50">
+            <div class="text-xs text-purple-600">Kameralar</div>
+            <div class="text-xl font-bold text-purple-700" id="m_cameras">—</div>
+            <div class="text-xs text-purple-500" id="m_cam_subs">subscribers</div>
+        </div>
+    </div>
+</div>
 {% endblock %}
 
 {% block scripts %}
@@ -281,5 +335,46 @@ async function deleteMahalla(id, name) {
     Toast.ok('O\'chirildi');
     setTimeout(() => location.reload(), 500);
 }
+
+// ---- Tizim monitoring (Sessiya 5 - real-time) ----
+async function updateMetrics() {
+    try {
+        const r = await fetch('/api/metrics');
+        if (!r.ok) return;
+        const m = await r.json();
+        const sys = m.system || {};
+        const agent = m.agent || {};
+        const bus = m.frame_bus || {};
+        const $ = (id) => document.getElementById(id);
+
+        // System
+        $('m_ram').textContent = (sys.system_mem_percent ?? '—') + '%';
+        $('m_ram_mb').textContent = (sys.process_rss_mb ?? '—') + ' MB proc';
+        $('m_cpu').textContent = (sys.process_cpu_percent ?? '—') + '%';
+        $('m_cpu_sys').textContent = 'sys: ' + (sys.system_cpu_percent ?? '—') + '%';
+        $('m_disk').textContent = (sys.disk_usage_percent ?? '—') + '%';
+        $('m_uptime').textContent = Math.round(m.uptime_seconds ?? 0);
+
+        // Agent (asinx ishlar)
+        $('m_inflight').textContent = agent.in_flight ?? 0;
+        $('m_inflight_max').textContent = 'max ' + (agent.max_inflight ?? '—');
+        $('m_submitted').textContent = agent.submitted ?? 0;
+        $('m_completed').textContent = '✓ ' + (agent.completed ?? 0);
+        $('m_dropped').textContent = agent.dropped ?? 0;
+        $('m_failed').textContent = 'failed: ' + (agent.failed ?? 0);
+
+        // Cameras
+        const cams = Object.keys(bus);
+        $('m_cameras').textContent = cams.length;
+        const totalSubs = cams.reduce((s, c) => s + (bus[c].subscribers || 0), 0);
+        $('m_cam_subs').textContent = totalSubs + ' subscribers';
+
+        $('metricsUpdated').textContent = new Date().toLocaleTimeString();
+    } catch (e) {
+        // Agent ishlamasa ham crash bo'lmasin
+    }
+}
+updateMetrics();
+setInterval(updateMetrics, 5000);
 </script>
 {% endblock %}

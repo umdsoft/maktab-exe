@@ -44,6 +44,8 @@ from school.school_repository import SchoolRepository, WEEKDAYS
 from utils.logger import get_logger
 from web.security import install_security
 from web.photo_storage import get_photo_storage
+from core.metrics import get_metrics
+from core.frame_bus import get_frame_bus
 
 logger = get_logger(__name__)
 
@@ -252,6 +254,10 @@ def create_app(db_path: str = _DEFAULT_DB, enable_security: bool = True) -> Flas
             install_security(app, data_dir)
         except Exception as e:
             logger.error(f"Xavfsizlik o'rnatilmadi: {e}")
+
+    # Metrika provider — frame_bus stats
+    metrics = get_metrics()
+    metrics.register_provider("frame_bus", lambda: get_frame_bus().get_all_stats())
 
     def _safe_photo_path(filename: str) -> Optional[Path]:
         """
@@ -782,6 +788,15 @@ def create_app(db_path: str = _DEFAULT_DB, enable_security: bool = True) -> Flas
         if data is None:
             abort(404)
         return Response(data, mimetype="image/jpeg")
+
+    # =================================================
+    # Metrika va monitoring (Sessiya 5)
+    # =================================================
+
+    @app.get("/api/metrics")
+    def api_metrics():
+        """JSON metrika — observability uchun."""
+        return jsonify(get_metrics().get_all())
 
     @app.errorhandler(404)
     def not_found(e):

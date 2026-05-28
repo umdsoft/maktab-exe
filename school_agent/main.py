@@ -126,6 +126,12 @@ class SchoolAgent:
         self._inflight_count = 0
         self._inflight_lock = threading.Lock()
         self._dropped_count = 0
+        self._submitted_count = 0
+        self._completed_count = 0
+        self._failed_count = 0
+        # Statistika logging davriyligi (sek)
+        self._stats_interval = 30.0
+        self._stats_thread: Optional[threading.Thread] = None
 
         # Konfiguratsiya
         self.config = ConfigManager(config_path)
@@ -265,18 +271,67 @@ class SchoolAgent:
             coro.close()
             return False
 
+        with self._inflight_lock:
+            self._submitted_count += 1
+
         def _done(_fut: object) -> None:
             with self._inflight_lock:
                 self._inflight_count -= 1
+                self._completed_count += 1
             try:
                 _fut.result()
             except asyncio.CancelledError:
                 pass
             except Exception as e:
+                with self._inflight_lock:
+                    self._failed_count += 1
                 self.logger.error(f"Async task xatosi: {e}")
 
         future.add_done_callback(_done)
         return True
+
+    def get_stats(self) -> Dict[str, int]:
+        """
+        Joriy backpressure va task statistikasini olish.
+
+        Returns:
+            dict: in_flight, submitted, completed, failed, dropped
+        """
+        with self._inflight_lock:
+            return {
+                "in_flight": self._inflight_count,
+                "submitted": self._submitted_count,
+                "completed": self._completed_count,
+                "failed": self._failed_count,
+                "dropped": self._dropped_count,
+                "max_inflight": self.MAX_INFLIGHT_TASKS,
+            }
+
+    def _stats_logger_loop(self) -> None:
+        """Davriy statistika log (har stats_interval sekundda)."""
+        while not self._stop_event.is_set():
+            # Tezkor stop — wait timeout bilan
+            if self._stop_event.wait(timeout=self._stats_interval):
+                break
+            stats = self.get_stats()
+            # Kameralar statistikasi
+            cam_stats = {}
+            for cam_id, sampler in self.samplers.items():
+                s = sampler.get_stats()
+                cam_stats[cam_id] = {
+                    "total": s.total_frames,
+                    "processed": s.processed_frames,
+                    "fps": round(s.current_fps, 1),
+                }
+            self.logger.info(
+                "Statistika | "
+                f"in_flight={stats['in_flight']}/{stats['max_inflight']} "
+                f"submitted={stats['submitted']} "
+                f"completed={stats['completed']} "
+                f"failed={stats['failed']} "
+                f"dropped={stats['dropped']} "
+                f"cameras={cam_stats}"
+            )
 
     def start(self) -> None:
         """Agentni ishga tushirish (barcha komponentlar)."""
@@ -309,10 +364,12 @@ class SchoolAgent:
             raise RuntimeError("Async event loop ishga tushmadi")
         self.logger.info("Async event loop tayyor")
 
-        # Tarmoq monitorini ishga tushirish
-        self.net_monitor.start()
+        # Tarmoq monitorini SHARED loop'da ishga tushirish (alohida thread yo'q)
+        self.net_monitor.start(loop=self._async_loop)
 
-        # Sinxronlash menejerini ishga tushirish
+        # Sinxronlash menejerini ishga tushirish (shared loop ham keladi)
+        if hasattr(self.sync_manager, "set_event_loop"):
+            self.sync_manager.set_event_loop(self._async_loop)
         self.sync_manager.start()
 
         # Kameralarni ishga tushirish
@@ -327,6 +384,14 @@ class SchoolAgent:
             daemon=False
         )
         self._main_thread.start()
+
+        # Statistika logger thread
+        self._stats_thread = threading.Thread(
+            target=self._stats_logger_loop,
+            name="StatsLogger",
+            daemon=True
+        )
+        self._stats_thread.start()
 
         self.logger.info("Agent to'liq ishga tushdi")
 

@@ -140,7 +140,21 @@ class SyncManager:
         self.mode = SyncMode.OFFLINE  # Default holat
         self._running = False
         self._queue_sync_task: Optional[asyncio.Task] = None
+        # Shared event loop (main.py orqali set qilinadi)
+        self._event_loop: Optional[asyncio.AbstractEventLoop] = None
         self.logger = get_logger(__name__)
+
+    def set_event_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        """
+        Shared event loop'ni o'rnatish.
+
+        Bu chaqirilsa, sync_manager o'z asyncio.run() chaqiriqlari o'rniga
+        ushbu shared loop'ga task submit qiladi.
+
+        Args:
+            loop: main.py tomonidan boshqariladigan event loop
+        """
+        self._event_loop = loop
 
     def start(self) -> None:
         """Sinxronlash menejerini ishga tushirish."""
@@ -322,17 +336,37 @@ class SyncManager:
         # OFFLINE -> ONLINE o'tganda navbatni sinxronlash
         if old_mode == SyncMode.OFFLINE and self.mode == SyncMode.ONLINE:
             self.logger.info("Online rejimga o'tildi, navbat sinxronlanmoqda...")
+            self._schedule_queue_sync()
 
-            # Async task ishga tushirish
+    def _schedule_queue_sync(self) -> None:
+        """
+        Navbat sinxronlashni rejalashtirish.
+
+        Shared loop bor bo'lsa — unga submit (yagona loop).
+        Yo'q bo'lsa — joriy loop ga task (legacy).
+        Hech qaysi bo'lmasa — asyncio.run (test/standalone).
+        """
+        coro = self._sync_queue()
+
+        # Shared event loop — eng ustun yo'l
+        if self._event_loop is not None and not self._event_loop.is_closed():
             try:
-                loop = asyncio.get_event_loop()
-                if loop.is_running():
-                    self._queue_sync_task = asyncio.create_task(self._sync_queue())
-                else:
-                    loop.run_until_complete(self._sync_queue())
-            except RuntimeError:
-                # Event loop yo'q - yangi yaratish
-                asyncio.run(self._sync_queue())
+                asyncio.run_coroutine_threadsafe(coro, self._event_loop)
+                return
+            except RuntimeError as e:
+                self.logger.warning(f"Shared loop'ga submit qilib bo'lmadi: {e}")
+
+        # Joriy thread'da event loop bor (asosiy hol — callback ichida)
+        try:
+            loop = asyncio.get_running_loop()
+            self._queue_sync_task = loop.create_task(coro)
+            return
+        except RuntimeError:
+            pass
+
+        # Hech qanday loop yo'q — yangi yaratish (faqat test/standalone)
+        self.logger.debug("Event loop topilmadi, asyncio.run() ishlatiladi")
+        asyncio.run(coro)
 
     async def _sync_queue(self) -> None:
         """

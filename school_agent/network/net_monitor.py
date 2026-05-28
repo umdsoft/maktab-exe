@@ -101,35 +101,68 @@ class NetworkMonitor:
         self._consecutive_failures = 0
         self._consecutive_successes = 0
         self._status_callback: Optional[Callable[[NetworkStatus, NetworkStatus], None]] = None
-        self._running = False
+        # threading.Event — atomar, bool race condition'siz
+        self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._last_check: Optional[datetime] = None
+        # Shared event loop rejimi (asosiy ish — main.py SharedLoop bilan)
+        self._shared_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._monitor_task: Optional[asyncio.Future] = None
         self.logger = get_logger(__name__)
 
-    def start(self) -> None:
-        """Monitoringni boshlash (alohida thread'da)."""
-        if self._running:
+    def start(self, loop: Optional[asyncio.AbstractEventLoop] = None) -> None:
+        """
+        Monitoringni boshlash.
+
+        Args:
+            loop: Agar berilsa — shared event loop'da task sifatida ishlaydi.
+                  Agar None — eski rejim: o'z thread + event loop yaratadi
+                  (backward compatibility).
+        """
+        if not self._stop_event.is_set() and (
+            self._thread is not None or self._monitor_task is not None
+        ):
             self.logger.warning("Monitor allaqachon ishlayapti")
             return
 
-        self._running = True
-        self._thread = threading.Thread(
-            target=self._monitor_loop,
-            name="NetworkMonitor",
-            daemon=True
-        )
-        self._thread.start()
-        self.logger.info("Tarmoq monitori ishga tushdi")
+        self._stop_event.clear()
+
+        if loop is not None:
+            # Shared event loop rejimi — yagona loop, alohida thread yo'q
+            self._shared_loop = loop
+            self._monitor_task = asyncio.run_coroutine_threadsafe(
+                self._async_monitor_loop(), loop
+            )
+            self.logger.info("Tarmoq monitori shared loop'da ishga tushdi")
+        else:
+            # Eski rejim — backward compatibility
+            self._thread = threading.Thread(
+                target=self._legacy_monitor_loop,
+                name="NetworkMonitor",
+                daemon=True
+            )
+            self._thread.start()
+            self.logger.info("Tarmoq monitori ishga tushdi (legacy mode)")
 
     def stop(self) -> None:
         """Monitoringni to'xtatish."""
-        if not self._running:
+        if self._stop_event.is_set():
             return
 
-        self._running = False
+        self._stop_event.set()
 
+        # Shared loop rejimi — task'ni cancel
+        if self._monitor_task is not None:
+            try:
+                self._monitor_task.cancel()
+            except Exception as e:
+                self.logger.debug(f"Monitor task cancel xatosi: {e}")
+            self._monitor_task = None
+
+        # Legacy thread rejimi
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=5.0)
+            self._thread = None
 
         self.logger.info("Tarmoq monitori to'xtatildi")
 
@@ -149,47 +182,84 @@ class NetworkMonitor:
         """
         Zudlik bilan tekshirish (normal tsikl tashqarisida).
 
+        Shared loop bo'lsa unga submit qiladi (yagona loop).
+        Bo'lmasa — yangi event loop bilan run_until_complete (legacy).
+
         Returns:
             NetworkStatus: Joriy holat
         """
-        # Async funksiyani sinxron chaqirish
-        loop = asyncio.new_event_loop()
-        try:
-            success = loop.run_until_complete(self._check_connection())
-            self._update_status(success)
-        finally:
-            loop.close()
+        if self._shared_loop is not None and not self._shared_loop.is_closed():
+            # Shared loop'da tekshirish
+            future = asyncio.run_coroutine_threadsafe(
+                self._check_connection(), self._shared_loop
+            )
+            try:
+                success = future.result(timeout=10.0)
+                self._update_status(success)
+            except Exception as e:
+                self.logger.error(f"force_check xatosi: {e}")
+                self._update_status(False)
+        else:
+            # Legacy: yangi event loop
+            loop = asyncio.new_event_loop()
+            try:
+                success = loop.run_until_complete(self._check_connection())
+                self._update_status(success)
+            finally:
+                loop.close()
 
         return self.status
 
-    def _monitor_loop(self) -> None:
+    async def _async_monitor_loop(self) -> None:
         """
-        Monitoring tsikli (thread'da ishlaydi).
+        Async monitoring tsikli — shared event loop'da ishlaydi.
 
-        Har check_interval sekundda serverga ping yuboradi.
+        Yagona event loop'ning bir qismi sifatida ishlaydi —
+        alohida thread yo'q, yangi loop yaratilmaydi.
         """
-        # Yangi event loop yaratish (thread uchun)
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-
         try:
-            while self._running:
+            while not self._stop_event.is_set():
                 try:
-                    # Health check
-                    success = loop.run_until_complete(self._check_connection())
+                    success = await self._check_connection()
                     self._update_status(success)
                     self._last_check = datetime.now(timezone.utc)
-
                 except Exception as e:
                     self.logger.error(f"Tarmoq tekshiruvi xatosi: {e}")
                     self._update_status(False)
 
-                # Kutish (qisqa intervalda tekshirib, thread'ni to'xtatish uchun)
-                for _ in range(self._check_interval * 2):
-                    if not self._running:
-                        break
-                    loop.run_until_complete(asyncio.sleep(0.5))
+                # Stop event'ni kutish (qisqa, lekin asyncio-friendly)
+                try:
+                    await asyncio.wait_for(
+                        asyncio.to_thread(self._stop_event.wait, self._check_interval),
+                        timeout=self._check_interval + 1,
+                    )
+                except asyncio.TimeoutError:
+                    pass
+        except asyncio.CancelledError:
+            self.logger.debug("Monitor task bekor qilindi")
+            raise
 
+    def _legacy_monitor_loop(self) -> None:
+        """
+        Legacy monitoring tsikli (thread + alohida event loop).
+
+        Faqat backward compatibility uchun. Yangi kod shared loop ishlatadi.
+        """
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+
+        try:
+            while not self._stop_event.is_set():
+                try:
+                    success = loop.run_until_complete(self._check_connection())
+                    self._update_status(success)
+                    self._last_check = datetime.now(timezone.utc)
+                except Exception as e:
+                    self.logger.error(f"Tarmoq tekshiruvi xatosi: {e}")
+                    self._update_status(False)
+
+                # Stop event'ni kutish — busy-wait emas
+                self._stop_event.wait(timeout=self._check_interval)
         finally:
             loop.close()
 

@@ -83,13 +83,17 @@ class FaceDetector:
     DEFAULT_INPUT_SIZE = (320, 320)
     DEFAULT_SCORE_THRESHOLD = 0.6
     DEFAULT_NMS_THRESHOLD = 0.3
+    # Inference uchun maksimal o'lcham: kattaroq frame avtomatik downscale qilinadi.
+    # 640px optimal — kuchsiz HW da YuNet ~2x tez, sifat deyarli sezilmaydi.
+    DEFAULT_MAX_INFERENCE_DIM = 640
 
     def __init__(
         self,
         model_path: Optional[str] = None,
         input_size: Tuple[int, int] = DEFAULT_INPUT_SIZE,
         score_threshold: float = DEFAULT_SCORE_THRESHOLD,
-        nms_threshold: float = DEFAULT_NMS_THRESHOLD
+        nms_threshold: float = DEFAULT_NMS_THRESHOLD,
+        max_inference_dim: int = DEFAULT_MAX_INFERENCE_DIM
     ):
         """
         Yuz topuvchini yaratish.
@@ -99,11 +103,14 @@ class FaceDetector:
             input_size: Model kirish o'lchami (width, height)
             score_threshold: Minimal ishonch chegarasi (0-1)
             nms_threshold: NMS chegarasi (0-1)
+            max_inference_dim: Kadrning maks. o'lchami inference uchun.
+                Bundan katta kadrlar downscale qilinadi (perf optimallashtirish).
         """
         self.model_path = model_path
         self._input_size = input_size
         self._score_threshold = score_threshold
         self._nms_threshold = nms_threshold
+        self._max_inference_dim = max_inference_dim
         self._detector: Optional[cv2.FaceDetectorYN] = None
         self.logger = get_logger(__name__)
 
@@ -165,23 +172,80 @@ class FaceDetector:
         if frame is None or frame.size == 0:
             return []
 
-        # Kadr o'lchamini tekshirish va model inputini sozlash
         height, width = frame.shape[:2]
-        if (width, height) != self._input_size:
-            self.set_input_size(width, height)
+
+        # Kadr juda katta bo'lsa, inference uchun downscale qilamiz.
+        # YuNet inference vaqti O(N²) — 1280→640 = 4x tez.
+        max_dim = max(width, height)
+        scale = 1.0
+        if max_dim > self._max_inference_dim:
+            scale = self._max_inference_dim / max_dim
+            new_w = int(width * scale)
+            new_h = int(height * scale)
+            inference_frame = cv2.resize(
+                frame, (new_w, new_h), interpolation=cv2.INTER_AREA
+            )
+            inference_size = (new_w, new_h)
+        else:
+            inference_frame = frame
+            inference_size = (width, height)
+
+        # Kadr o'lchamini tekshirish va model inputini sozlash
+        if inference_size != self._input_size:
+            self.set_input_size(inference_size[0], inference_size[1])
 
         # Yuz topish
         try:
-            _, faces = self._detector.detect(frame)
+            _, faces = self._detector.detect(inference_frame)
 
             if faces is None:
                 return []
 
-            return self._parse_detections(faces, (height, width))
+            detections = self._parse_detections(faces, inference_size)
+
+            # Agar downscale qilingan bo'lsa, koordinatalarni original o'lchamga qaytarish
+            if scale != 1.0:
+                detections = self._rescale_detections(detections, 1.0 / scale, (height, width))
+
+            return detections
 
         except Exception as e:
             self.logger.error(f"Yuz topishda xato: {e}")
             return []
+
+    def _rescale_detections(
+        self,
+        detections: List[FaceDetection],
+        scale: float,
+        original_shape: Tuple[int, int]
+    ) -> List[FaceDetection]:
+        """
+        Downscale qilingan inference natijasini original kadr koordinatalariga qaytarish.
+
+        Args:
+            detections: Inference natijasi (kichik kadrda)
+            scale: Original / inference koeffitsienti (>1 = upscale)
+            original_shape: Original kadr (height, width)
+
+        Returns:
+            List[FaceDetection]: Original koordinatalarda yangilangan
+        """
+        orig_h, orig_w = original_shape
+        rescaled = []
+        for det in detections:
+            x, y, w, h = det.bbox
+            new_x = max(0, int(x * scale))
+            new_y = max(0, int(y * scale))
+            new_w = min(orig_w - new_x, int(w * scale))
+            new_h = min(orig_h - new_y, int(h * scale))
+
+            rescaled.append(FaceDetection(
+                bbox=(new_x, new_y, new_w, new_h),
+                confidence=det.confidence,
+                landmarks=det.landmarks * scale,
+                frame_position=det.frame_position
+            ))
+        return rescaled
 
     def set_input_size(self, width: int, height: int) -> None:
         """

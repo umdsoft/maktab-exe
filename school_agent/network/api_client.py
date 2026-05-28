@@ -159,8 +159,16 @@ class APIClient:
                 write=self.WRITE_TIMEOUT
             )
 
+            # Connection pool limits — TCP handshake xarajatini pasaytirish
+            limits = httpx.Limits(
+                max_connections=5,
+                max_keepalive_connections=2,
+                keepalive_expiry=30.0,
+            )
+
             self._client = httpx.AsyncClient(
                 timeout=timeout,
+                limits=limits,
                 verify=True,  # SSL sertifikatini tekshirish
                 http2=True    # HTTP/2 qo'llab-quvvatlash
             )

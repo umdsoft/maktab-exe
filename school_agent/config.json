@@ -1,0 +1,37 @@
+{
+  "school_code": "XOR-001",
+  "school_name": "Maktab nomi (sozlamalar oynasi orqali o'zgartiring)",
+  "server_url": "https://monitoring.xorazm.uz",
+  "auth": {
+    "client_id": "demo_client_id_placeholder",
+    "client_secret": "demo_client_secret_placeholder_min_20_chars"
+  },
+  "cameras": [
+    {
+      "id": "cam-1",
+      "name": "Asosiy kirish",
+      "rtsp": "rtsp://user:pass@192.168.1.64:554/Streaming/Channels/101"
+    }
+  ],
+  "sampling": {
+    "fps": 2,
+    "motion_boost_fps": 5
+  },
+  "quality": {
+    "min_face_px": 80,
+    "max_blur": 100,
+    "max_yaw_deg": 35
+  },
+  "upload": {
+    "batch_size": 25,
+    "max_retry": 5
+  },
+  "queue": {
+    "retention_days": 7,
+    "max_disk_gb": 20
+  },
+  "offline": {
+    "enabled": true,
+    "match_threshold": 0.55
+  }
+}

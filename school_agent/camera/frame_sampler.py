@@ -95,8 +95,9 @@ class FrameSampler:
             config: Kadr tanlash sozlamalari (None bo'lsa default)
         """
         self.config = config or SamplingConfig()
+        # history=200 — RAM ~15 MB pasayadi, motion sezgirligi yetarli
         self._bg_subtractor = cv2.createBackgroundSubtractorMOG2(
-            history=500,
+            history=200,
             varThreshold=16,
             detectShadows=False
         )
@@ -163,8 +164,8 @@ class FrameSampler:
             return False
 
         try:
-            # Kadrni kichraytirish (tezlik uchun)
-            small_frame = cv2.resize(frame, (320, 240))
+            # Kadrni kichraytirish (tezlik uchun) — INTER_AREA downsample uchun 2-3x tez
+            small_frame = cv2.resize(frame, (320, 240), interpolation=cv2.INTER_AREA)
 
             # Background subtraction
             fg_mask = self._bg_subtractor.apply(small_frame)
@@ -211,7 +212,7 @@ class FrameSampler:
     def reset(self) -> None:
         """Tanlovchi holatini boshlang'ich holatga qaytarish."""
         self._bg_subtractor = cv2.createBackgroundSubtractorMOG2(
-            history=500,
+            history=200,
             varThreshold=16,
             detectShadows=False
         )

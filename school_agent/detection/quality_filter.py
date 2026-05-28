@@ -260,7 +260,7 @@ class QualityFilter:
         if image.size == 0:
             return 0.0
 
-        laplacian = cv2.Laplacian(image, cv2.CV_64F)
+        laplacian = cv2.Laplacian(image, cv2.CV_32F)
         variance = laplacian.var()
         return float(variance)
 

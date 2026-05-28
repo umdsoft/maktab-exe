@@ -27,6 +27,14 @@ import threading
 from pathlib import Path
 from typing import Optional, Dict, List
 
+import cv2
+
+# OpenCV ichki thread pulini cheklash — Python GIL bilan kurashmasin.
+# Bir thread, lekin SIMD optimallashtirish saqlanadi.
+# Multi-camera holatda CPU% sezilarli pasayadi.
+cv2.setNumThreads(1)
+cv2.setUseOptimized(True)
+
 # Modul importlari
 from config.config_manager import ConfigManager, CameraConfig
 from camera.connector import CameraConnector

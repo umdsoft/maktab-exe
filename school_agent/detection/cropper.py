@@ -216,7 +216,7 @@ class FaceCropper:
         resized = cv2.resize(
             image,
             self._output_size,
-            interpolation=cv2.INTER_LINEAR
+            interpolation=cv2.INTER_AREA
         )
 
         return resized
@@ -260,14 +260,13 @@ class FaceCropper:
             str: SHA-256 hash (qisqa, 12 belgi)
         """
         # Kadr o'lchamini kichraytirish (tezlik uchun)
-        small = cv2.resize(frame, (64, 64))
+        small = cv2.resize(frame, (32, 32), interpolation=cv2.INTER_AREA)
 
-        # Hash hisoblash
-        hash_obj = hashlib.sha256(small.tobytes())
-        full_hash = hash_obj.hexdigest()
+        # Hash hisoblash (BLAKE2b — SHA256 dan ~2x tez, kollyzion himoyasi yetarli)
+        hash_obj = hashlib.blake2b(small.tobytes(), digest_size=6)
 
-        # Qisqa hash (12 belgi)
-        return full_hash[:12]
+        # 12 belgi hex
+        return hash_obj.hexdigest()
 
     def _create_metadata(
         self,

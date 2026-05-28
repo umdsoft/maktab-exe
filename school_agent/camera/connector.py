@@ -222,8 +222,8 @@ class CameraConnector:
                 cv2.CAP_FFMPEG
             )
 
-            # TCP transport sozlash (UDP emas - kadr yo'qotmaslik uchun)
-            self._capture.set(cv2.CAP_PROP_BUFFERSIZE, 3)
+            # Bufer 1 — eng so'nggi kadr (stale frame yo'q, latency past)
+            self._capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
             # Ulanish tekshirish
             if not self._capture.isOpened():

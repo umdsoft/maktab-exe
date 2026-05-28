@@ -411,16 +411,17 @@ class SyncManager:
 
         sent_count = 0
 
-        # Batch tayyorlash
+        # Batch tayyorlash — JPEG ni disk yoki BLOB dan olish
         faces_batch = []
         for item in items:
-            if item.jpeg_data:
+            jpeg_bytes = self.local_queue.get_jpeg(item)
+            if jpeg_bytes:
                 # Offline natijani metadata ga qo'shish
                 meta = item.metadata.copy()
                 if item.offline_result:
                     meta["offline_result"] = item.offline_result
 
-                faces_batch.append((item.jpeg_data, meta))
+                faces_batch.append((jpeg_bytes, meta))
                 self.local_queue.mark_sent(item.id)
 
         if not faces_batch:

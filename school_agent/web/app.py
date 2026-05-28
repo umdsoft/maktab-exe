@@ -43,6 +43,7 @@ from flask import (
 from school.school_repository import SchoolRepository, WEEKDAYS
 from utils.logger import get_logger
 from web.security import install_security
+from web.photo_storage import get_photo_storage
 
 logger = get_logger(__name__)
 
@@ -186,12 +187,12 @@ def _try_generate_vector(image_path: Path, person_id: str) -> bool:
         if not yunet or not sface:
             return False
 
-        import cv2
         from detection.face_detector import FaceDetector
         from recognition.offline_sface import OfflineSFace
         from recognition.local_db import LocalDatabase
 
-        img = cv2.imread(str(image_path))
+        # Transparent decrypt — shifrlangan yoki plaintext rasm
+        img = get_photo_storage().decode_cv2(image_path)
         if img is None:
             return False
 
@@ -671,7 +672,10 @@ def create_app(db_path: str = _DEFAULT_DB, enable_security: bool = True) -> Flas
         if photo_path is None:
             return _json_err("Noto'g'ri fayl yo'li", 400)
 
-        file.save(str(photo_path))
+        # Shifrlangan saqlash (transparent)
+        plaintext = file.read()
+        if not get_photo_storage().save(photo_path, plaintext):
+            return _json_err("Rasm saqlanmadi", 500)
 
         # Vektor yaratishga urinish (modellar bo'lsa)
         has_vector = _try_generate_vector(photo_path, student.student_code)
@@ -682,11 +686,14 @@ def create_app(db_path: str = _DEFAULT_DB, enable_security: bool = True) -> Flas
 
     @app.get("/api/students/<int:sid>/photo")
     def api_get_photo(sid: int):
-        """O'quvchi rasmini ko'rsatish."""
+        """O'quvchi rasmini ko'rsatish (transparent decrypt)."""
         photo_path = _safe_photo_path(f"{sid}.jpg")
         if photo_path is None or not photo_path.exists():
             abort(404)
-        return send_file(str(photo_path), mimetype="image/jpeg")
+        data = get_photo_storage().read(photo_path)
+        if data is None:
+            abort(404)
+        return Response(data, mimetype="image/jpeg")
 
     # =================================================
     # REST API - O'qituvchi (maktab darajasida)
@@ -756,7 +763,9 @@ def create_app(db_path: str = _DEFAULT_DB, enable_security: bool = True) -> Flas
         photo_path = _safe_photo_path(f"t{tid}.jpg")
         if photo_path is None:
             return _json_err("Noto'g'ri fayl yo'li", 400)
-        file.save(str(photo_path))
+        plaintext = file.read()
+        if not get_photo_storage().save(photo_path, plaintext):
+            return _json_err("Rasm saqlanmadi", 500)
 
         has_vector = _try_generate_vector(photo_path, f"TCH-{tid:04d}")
         repo.set_teacher_flags(tid, has_photo=True, has_vector=has_vector)
@@ -765,11 +774,14 @@ def create_app(db_path: str = _DEFAULT_DB, enable_security: bool = True) -> Flas
 
     @app.get("/api/teachers/<int:tid>/photo")
     def api_get_teacher_photo(tid: int):
-        """O'qituvchi rasmini ko'rsatish."""
+        """O'qituvchi rasmini ko'rsatish (transparent decrypt)."""
         photo_path = _safe_photo_path(f"t{tid}.jpg")
         if photo_path is None or not photo_path.exists():
             abort(404)
-        return send_file(str(photo_path), mimetype="image/jpeg")
+        data = get_photo_storage().read(photo_path)
+        if data is None:
+            abort(404)
+        return Response(data, mimetype="image/jpeg")
 
     @app.errorhandler(404)
     def not_found(e):

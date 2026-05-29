@@ -15,11 +15,12 @@
 ; ============================================================
 
 #define MyAppName "Maktab Monitoring Agent"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "2.2.0"
 #define MyAppPublisher "Xorazm viloyati Hokimligi"
 #define MyAppURL "https://monitoring.xorazm.uz"
 #define MyAppExeName "SchoolAgent.exe"
 #define MyAppServiceName "SchoolMonitoringAgent"
+#define MyAppChannel "stable"
 
 [Setup]
 ; Unikal identifikator (GUID)

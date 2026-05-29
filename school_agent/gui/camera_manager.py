@@ -17,10 +17,10 @@ Author: Xorazm viloyati Raqamlashtirish bo'limi
 Version: 1.0.0
 """
 
-import tkinter as tk
-from tkinter import ttk, messagebox, simpledialog
-from typing import Optional, List, Dict, Any
 import threading
+import tkinter as tk
+from tkinter import messagebox, ttk
+from typing import Any
 
 import cv2
 
@@ -55,8 +55,8 @@ class CameraManager:
         """
         self.parent = parent
         self.config_manager = config_manager
-        self._tree: Optional[ttk.Treeview] = None
-        self._cameras: List[Dict[str, Any]] = []
+        self._tree: ttk.Treeview | None = None
+        self._cameras: list[dict[str, Any]] = []
         self.logger = get_logger(__name__)
 
         self._create_ui()
@@ -274,7 +274,7 @@ class CameraManager:
                 else:
                     raise Exception("Ulanib bo'lmadi")
 
-            except Exception as e:
+            except Exception:
                 cam_data["status"] = "Offline"
                 self._tree.item(item, values=(
                     cam_data["id"],
@@ -291,7 +291,7 @@ class CameraManager:
         threading.Thread(target=test_connection, daemon=True).start()
         messagebox.showinfo("Test", "Ulanish tekshirilmoqda...")
 
-    def get_cameras(self) -> List[Dict[str, Any]]:
+    def get_cameras(self) -> list[dict[str, Any]]:
         """
         Barcha kameralar ro'yxatini olish.
 
@@ -304,7 +304,7 @@ class CameraManager:
 class CameraDialog:
     """Kamera qo'shish/tahrirlash dialogi."""
 
-    def __init__(self, parent, title: str = "Kamera", data: Optional[Dict] = None):
+    def __init__(self, parent, title: str = "Kamera", data: dict | None = None):
         """
         Dialog yaratish.
 
@@ -313,7 +313,7 @@ class CameraDialog:
             title: Dialog sarlavhasi
             data: Mavjud ma'lumotlar (tahrirlash uchun)
         """
-        self.result: Optional[Dict] = None
+        self.result: dict | None = None
 
         self._dialog = tk.Toplevel(parent)
         self._dialog.title(title)

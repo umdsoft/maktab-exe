@@ -15,7 +15,7 @@ MUHIM: Bu modul faqat OFFLINE rejimda ishlaydi.
 Internet bor bo'lganda markaz tanish natijasi ustuvor.
 """
 
-from .offline_sface import OfflineSFace
 from .local_db import LocalDatabase
+from .offline_sface import OfflineSFace
 
 __all__ = ["OfflineSFace", "LocalDatabase"]

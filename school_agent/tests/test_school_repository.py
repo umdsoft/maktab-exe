@@ -10,8 +10,15 @@ from pathlib import Path
 import pytest
 
 from school.school_repository import (
-    SchoolRepository, Classroom, Camera, Student, Mahalla, Teacher, Lesson,
-    ATTENDANCE_PRESENT, ATTENDANCE_ABSENT, ATTENDANCE_NONE, WEEKDAYS,
+    ATTENDANCE_ABSENT,
+    ATTENDANCE_NONE,
+    ATTENDANCE_PRESENT,
+    Camera,
+    Classroom,
+    Lesson,
+    Mahalla,
+    SchoolRepository,
+    Teacher,
 )
 from web.app import create_app
 
@@ -392,7 +399,7 @@ class TestTeacher:
     def test_teachers_page(self, client):
         r = client.get("/teachers")
         assert r.status_code == 200
-        assert "qituvchilar".encode() in r.data
+        assert b"qituvchilar" in r.data
 
 
 class TestStudentExtraFields:
@@ -550,8 +557,8 @@ class TestSchedule:
             .get_json()["data"]["id"]
         r = client.get(f"/classroom/{cid}/schedule")
         assert r.status_code == 200
-        assert "Dushanba".encode() in r.data
-        assert "jadval".encode() in r.data
+        assert b"Dushanba" in r.data
+        assert b"jadval" in r.data
 
     def test_lesson_with_teacher(self, repo):
         cid = repo.add_classroom("7-A")
@@ -625,8 +632,8 @@ class TestSchedule:
         client.post("/api/classrooms", json={"name": "7-A"})
         r = client.get("/schedules")
         assert r.status_code == 200
-        assert "Dars jadvali".encode() in r.data
-        assert "7-A".encode() in r.data
+        assert b"Dars jadvali" in r.data
+        assert b"7-A" in r.data
 
 
 class TestPagesWithTeachers:
@@ -643,14 +650,14 @@ class TestPagesWithTeachers:
         })
         r = client.get("/")
         assert r.status_code == 200
-        assert "Karimov".encode() in r.data  # TEACHERS JS const'da
+        assert b"Karimov" in r.data  # TEACHERS JS const'da
 
     def test_classrooms_page_with_teacher(self, client):
         client.post("/api/teachers", json={"full_name": "Aliyev Ali"})
         client.post("/api/classrooms", json={"name": "7-A"})
         r = client.get("/classrooms")
         assert r.status_code == 200
-        assert "Aliyev".encode() in r.data
+        assert b"Aliyev" in r.data
 
     def test_schedule_page_with_teacher(self, client):
         client.post("/api/teachers", json={"full_name": "Valiyev Vali"})
@@ -658,7 +665,7 @@ class TestPagesWithTeachers:
             .get_json()["data"]["id"]
         r = client.get(f"/classroom/{cid}/schedule")
         assert r.status_code == 200
-        assert "Valiyev".encode() in r.data
+        assert b"Valiyev" in r.data
 
     def test_teachers_page_with_teacher(self, client):
         client.post("/api/teachers", json={
@@ -666,8 +673,8 @@ class TestPagesWithTeachers:
         })
         r = client.get("/teachers")
         assert r.status_code == 200
-        assert "Rustamov Rustam".encode() in r.data
-        assert "Fizika".encode() in r.data
+        assert b"Rustamov Rustam" in r.data
+        assert b"Fizika" in r.data
 
 
 class TestMigration:
@@ -732,8 +739,11 @@ class TestStudentCode:
         cid = repo.add_classroom("7-A")
         sid = repo.add_student(cid, "Aliyev Ali")
         s = repo.get_student(sid)
-        # URG (tuman3) + XOR042 (maktab) + -NNNN (id)
-        assert s.student_code == f"URGXOR042-{sid:04d}"
+        # URG (tuman3) + XOR042 (maktab) + -NNNN (id) + -RANDOM6 (anti-enumerate)
+        # Format: URGXOR042-NNNN-XXXXXX
+        import re
+        assert re.match(rf"^URGXOR042-{sid:04d}-[A-F0-9]{{6}}$", s.student_code), \
+            f"Kod format noto'g'ri: {s.student_code}"
 
     def test_auto_code_no_district(self, repo):
         repo.save_settings({
@@ -742,7 +752,9 @@ class TestStudentCode:
         cid = repo.add_classroom("7-A")
         sid = repo.add_student(cid, "Ali")
         s = repo.get_student(sid)
-        assert s.student_code == f"XOR042-{sid:04d}"
+        import re
+        assert re.match(rf"^XOR042-{sid:04d}-[A-F0-9]{{6}}$", s.student_code), \
+            f"Kod format noto'g'ri: {s.student_code}"
 
     def test_auto_code_fallback(self, repo):
         # Sozlama yo'q - MKT prefiks
@@ -791,7 +803,8 @@ class TestStudentPhoto:
                           json={"full_name": "Ali"}).get_json()["data"]["id"]
 
         # Kichik JPEG bayt
-        import numpy as np, cv2
+        import cv2
+        import numpy as np
         img = np.zeros((50, 50, 3), np.uint8)
         ok, buf = cv2.imencode(".jpg", img)
         data = {"photo": (io.BytesIO(buf.tobytes()), "test.jpg")}
@@ -972,12 +985,12 @@ class TestWebAPI:
     def test_dashboard_page(self, client):
         r = client.get("/")
         assert r.status_code == 200
-        assert "Dashboard".encode() in r.data
+        assert b"Dashboard" in r.data
 
     def test_classrooms_page(self, client):
         r = client.get("/classrooms")
         assert r.status_code == 200
-        assert "Sinfxonalar".encode() in r.data
+        assert b"Sinfxonalar" in r.data
 
     def test_stats_api(self, client):
         r = client.get("/api/stats")
@@ -1016,7 +1029,7 @@ class TestWebAPI:
         cid = cr.get_json()["data"]["id"]
         r = client.get(f"/classroom/{cid}")
         assert r.status_code == 200
-        assert "7-A".encode() in r.data
+        assert b"7-A" in r.data
 
     def test_classroom_detail_with_date(self, client):
         cid = client.post("/api/classrooms", json={"name": "7-A"}) \
@@ -1041,7 +1054,7 @@ class TestWebAPI:
             .get_json()["data"]["id"]
         r = client.get(f"/student/{sid}")
         assert r.status_code == 200
-        assert "Aliyev Ali".encode() in r.data
+        assert b"Aliyev Ali" in r.data
 
     def test_student_profile_missing_redirects(self, client):
         r = client.get("/student/9999")
@@ -1061,7 +1074,7 @@ class TestWebAPI:
         r = client.get(f"/student/{sid}")
         assert r.status_code == 200
         # bugungi davomat 'Keldi' (today_status selectattr orqali)
-        assert "Keldi".encode() in r.data
+        assert b"Keldi" in r.data
 
     def test_student_attendance_history(self, repo):
         cid = repo.add_classroom("7-A")

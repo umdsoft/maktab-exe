@@ -9,9 +9,6 @@ Test qilinadigan funksiyalar:
 - Properties: school_code, cameras, etc.
 """
 
-import pytest
-from pathlib import Path
-from unittest.mock import Mock, patch
 
 
 class TestConfigManager:

@@ -8,11 +8,10 @@ Test qilinadigan ssenariylar:
 - Navbat sinxronlash: FIFO yuborish
 """
 
-import pytest
-import asyncio
-from unittest.mock import Mock, AsyncMock, patch
+from unittest.mock import AsyncMock, Mock
 
-from network.sync_manager import SyncManager, SyncMode, ProcessResult
+import pytest
+
 from network.net_monitor import NetworkStatus
 
 

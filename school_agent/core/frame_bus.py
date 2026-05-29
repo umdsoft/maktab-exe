@@ -32,7 +32,7 @@ Example:
 
 import threading
 import time
-from typing import Dict, Iterator, Optional, Tuple
+from collections.abc import Iterator
 
 import numpy as np
 
@@ -44,18 +44,27 @@ class _CameraChannel:
     Bitta kamera uchun kanal — oxirgi kadr + sync primitive'lar.
 
     Subscriberlar `version` o'zgarishini kutadi (epoll/select emas, oddiy Event).
+
+    Q2 optimallashtirish (JPEG cache):
+        BGR → JPEG konvertatsiya N ta subscriber uchun BIR MARTA bajariladi.
+        Birinchi subscriber JPEG so'rasa, encode + cache; keyingilarga cache.
+        Yangi frame keldi — cache invalidatsiya.
     """
 
     def __init__(self, camera_id: str) -> None:
         self.camera_id = camera_id
         self._lock = threading.Lock()
-        self._frame: Optional[np.ndarray] = None
+        self._frame: np.ndarray | None = None
         self._timestamp: float = 0.0
         self._version: int = 0
         # Event yangi kadr kelganda set qilinadi va darhol clear
         # (subscriberlar wait dan keyin yangi kadrni oladi)
         self._new_frame = threading.Condition(self._lock)
         self._subscriber_count: int = 0
+        # Q2: JPEG cache (bir marta encode, ko'p ko'rsatish)
+        self._jpeg_cache: bytes | None = None
+        self._jpeg_cache_version: int = -1
+        self._jpeg_lock = threading.Lock()  # Encode atomar
 
     def publish(self, frame: np.ndarray) -> None:
         """Yangi kadrni e'lon qilish."""
@@ -63,16 +72,68 @@ class _CameraChannel:
             self._frame = frame
             self._timestamp = time.time()
             self._version += 1
+            # JPEG cache invalidatsiya — keyingi subscriber yangi encode qiladi
+            self._jpeg_cache = None
             self._new_frame.notify_all()
 
-    def get_latest(self) -> Tuple[Optional[np.ndarray], float, int]:
+    def get_or_encode_jpeg(self, jpeg_quality: int = 70) -> bytes | None:
+        """
+        Oxirgi kadrni JPEG sifatida olish (cache bilan).
+
+        N ta MJPEG subscriber bir vaqtda chaqirsa, BIR MARTA encode qilinadi.
+
+        Args:
+            jpeg_quality: JPEG sifati (0-100)
+
+        Returns:
+            JPEG bytes yoki None (frame yo'q yoki encode fail)
+        """
+        # Tezkor cache hit (lockless read)
+        cache = self._jpeg_cache
+        cache_ver = self._jpeg_cache_version
+        cur_ver = self._version
+        if cache is not None and cache_ver == cur_ver:
+            return cache
+
+        # Cache miss — encode (lock bilan, faqat bitta thread encode qiladi)
+        with self._jpeg_lock:
+            # Double-check (boshqa thread shu vaqtda encode qilgan bo'lishi mumkin)
+            if (
+                self._jpeg_cache is not None
+                and self._jpeg_cache_version == self._version
+            ):
+                return self._jpeg_cache
+
+            # Frame snapshot
+            with self._lock:
+                if self._frame is None:
+                    return None
+                frame = self._frame
+                version = self._version
+
+            # Encode (lock siz — CPU bound)
+            # D1: TurboJPEG bo'lsa 2-3× tez (graceful fallback)
+            try:
+                from utils.jpeg_codec import encode_jpeg
+                jpeg_bytes = encode_jpeg(frame, quality=jpeg_quality)
+                if not jpeg_bytes:
+                    return None
+            except Exception:
+                return None
+
+            # Atomar cache yangilash
+            self._jpeg_cache = jpeg_bytes
+            self._jpeg_cache_version = version
+            return jpeg_bytes
+
+    def get_latest(self) -> tuple[np.ndarray | None, float, int]:
         """Joriy kadr (lock siz, snapshot)."""
         with self._lock:
             return self._frame, self._timestamp, self._version
 
     def wait_for_next(
         self, current_version: int, timeout: float = 1.0
-    ) -> Tuple[Optional[np.ndarray], int]:
+    ) -> tuple[np.ndarray | None, int]:
         """
         Yangi kadrni kutish (current_version dan keyingi).
 
@@ -114,7 +175,7 @@ class FrameBus:
     """
 
     def __init__(self) -> None:
-        self._channels: Dict[str, _CameraChannel] = {}
+        self._channels: dict[str, _CameraChannel] = {}
         self._channels_lock = threading.Lock()
         self.logger = get_logger(__name__)
 
@@ -140,7 +201,7 @@ class FrameBus:
         chan = self._get_or_create_channel(camera_id)
         chan.publish(frame)
 
-    def get_latest(self, camera_id: str) -> Optional[np.ndarray]:
+    def get_latest(self, camera_id: str) -> np.ndarray | None:
         """
         Kamera oxirgi kadrini olish (kutmasdan).
 
@@ -155,6 +216,27 @@ class FrameBus:
             return None
         frame, _, _ = chan.get_latest()
         return frame
+
+    def get_latest_jpeg(
+        self, camera_id: str, quality: int = 70
+    ) -> bytes | None:
+        """
+        Kameraning oxirgi kadrini JPEG sifatida olish (Q2 — cached encode).
+
+        Bir frame uchun BIR MARTA encode qilinadi (cache); N ta MJPEG
+        subscriber bir xil cache'lashtirilgan JPEG'ni oladi.
+
+        Args:
+            camera_id: Kamera identifikatori
+            quality: JPEG sifati (0-100)
+
+        Returns:
+            JPEG bytes yoki None
+        """
+        chan = self._channels.get(camera_id)
+        if chan is None:
+            return None
+        return chan.get_or_encode_jpeg(quality)
 
     def subscribe(
         self,
@@ -203,7 +285,7 @@ class FrameBus:
         chan = self._channels.get(camera_id)
         return chan.subscriber_count if chan else 0
 
-    def get_all_stats(self) -> Dict[str, Dict[str, object]]:
+    def get_all_stats(self) -> dict[str, dict[str, object]]:
         """Barcha kameralar bo'yicha statistika (observability uchun)."""
         result = {}
         for cam_id, chan in self._channels.items():
@@ -218,7 +300,7 @@ class FrameBus:
 
 
 # Singleton instansiya
-_BUS_INSTANCE: Optional[FrameBus] = None
+_BUS_INSTANCE: FrameBus | None = None
 _BUS_LOCK = threading.Lock()
 
 

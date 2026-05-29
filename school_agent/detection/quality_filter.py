@@ -27,7 +27,6 @@ Author: Xorazm viloyati Raqamlashtirish bo'limi
 Version: 1.0.0
 """
 
-from typing import Optional, Tuple
 from dataclasses import dataclass
 from enum import Enum
 
@@ -101,7 +100,7 @@ class QualityFilter:
     # Ishonch chegarasi
     MIN_CONFIDENCE = 0.6
 
-    def __init__(self, config: Optional[QualityConfig] = None):
+    def __init__(self, config: QualityConfig | None = None):
         """
         Sifat filtrini yaratish.
 
@@ -176,7 +175,7 @@ class QualityFilter:
             confidence=face.confidence
         )
 
-    def check_size(self, face: FaceDetection) -> Tuple[bool, int]:
+    def check_size(self, face: FaceDetection) -> tuple[bool, int]:
         """
         Yuz o'lchamini tekshirish.
 
@@ -191,7 +190,7 @@ class QualityFilter:
         passed = face_size >= self._min_face_px
         return passed, face_size
 
-    def check_blur(self, frame: np.ndarray, face: FaceDetection) -> Tuple[bool, float]:
+    def check_blur(self, frame: np.ndarray, face: FaceDetection) -> tuple[bool, float]:
         """
         Yuz blurini tekshirish (Laplacian variance).
 
@@ -227,7 +226,7 @@ class QualityFilter:
         passed = blur_score >= self._max_blur
         return passed, blur_score
 
-    def check_pose(self, face: FaceDetection) -> Tuple[bool, float]:
+    def check_pose(self, face: FaceDetection) -> tuple[bool, float]:
         """
         Yuz pozasini tekshirish (bosh burilish burchagi).
 

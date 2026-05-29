@@ -25,9 +25,11 @@ Author: Xorazm viloyati Raqamlashtirish bo'limi
 Version: 1.0.0
 """
 
-from pathlib import Path
-from typing import List, Optional, Tuple
+import asyncio
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -46,7 +48,7 @@ class FaceDetection:
         landmarks: 5 nuqtali landmark (ko'zlar, burun, og'iz)
         frame_position: Kadr ichidagi pozitsiya indeksi
     """
-    bbox: Tuple[int, int, int, int]  # x, y, w, h
+    bbox: tuple[int, int, int, int]  # x, y, w, h
     confidence: float
     landmarks: np.ndarray  # 5 nuqta, har biri (x, y)
     frame_position: int = 0
@@ -89,11 +91,12 @@ class FaceDetector:
 
     def __init__(
         self,
-        model_path: Optional[str] = None,
-        input_size: Tuple[int, int] = DEFAULT_INPUT_SIZE,
+        model_path: str | None = None,
+        input_size: tuple[int, int] = DEFAULT_INPUT_SIZE,
         score_threshold: float = DEFAULT_SCORE_THRESHOLD,
         nms_threshold: float = DEFAULT_NMS_THRESHOLD,
-        max_inference_dim: int = DEFAULT_MAX_INFERENCE_DIM
+        max_inference_dim: int = DEFAULT_MAX_INFERENCE_DIM,
+        executor: ThreadPoolExecutor | None = None,
     ):
         """
         Yuz topuvchini yaratish.
@@ -111,11 +114,26 @@ class FaceDetector:
         self._score_threshold = score_threshold
         self._nms_threshold = nms_threshold
         self._max_inference_dim = max_inference_dim
-        self._detector: Optional[cv2.FaceDetectorYN] = None
+        self._detector: cv2.FaceDetectorYN | None = None
+        # OpenCV FaceDetectorYN thread-safe EMAS — global lock kerak.
+        # ThreadPoolExecutor max_workers=1 — ONNX kontekst bitta thread'da,
+        # lekin asosiy main loop bloklanmaydi (GIL boshqa async I/O ga ozod).
+        # Executor tashqaridan beriladigan bo'lsa SHARED — face_detector va
+        # offline_sface bitta executorni ishlatadi (1 thread vs 2).
+        self._inference_lock = threading.Lock()
+        self._executor = executor or ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="onnx-detect"
+        )
+        self._owns_executor = executor is None  # Bizniki bo'lmasa close qilmaymiz
         self.logger = get_logger(__name__)
 
         if model_path:
             self.load_model(model_path)
+            # Pre-warm executor — birinchi detect chaqirig'ida latency yo'q
+            try:
+                self._executor.submit(lambda: None).result(timeout=2.0)
+            except Exception:
+                pass  # Warmup nazarda tutilgan, kritik emas
 
     def load_model(self, model_path: str) -> bool:
         """
@@ -151,9 +169,9 @@ class FaceDetector:
             self.logger.error(f"Model yuklashda xato: {e}")
             raise RuntimeError(f"Model yuklanmadi: {e}")
 
-    def detect(self, frame: np.ndarray) -> List[FaceDetection]:
+    def _detect_unlocked(self, frame: np.ndarray) -> list[FaceDetection]:
         """
-        Kadrdan yuzlarni topish.
+        Kadrdan yuzlarni topish (lock ostida bo'lishi kerak).
 
         Args:
             frame: OpenCV kadr (BGR format, numpy array)
@@ -213,12 +231,44 @@ class FaceDetector:
             self.logger.error(f"Yuz topishda xato: {e}")
             return []
 
+    async def detect_async(self, frame: np.ndarray) -> list[FaceDetection]:
+        """
+        Yuz topish async wrapper — ONNX dedicated thread'da bajariladi.
+
+        Asosiy event loop boshqa async ishlarni davom ettiradi (upload, queue).
+        GIL contention pasayadi.
+
+        OPTIMALLASHTIRISH: `_detect_unlocked` to'g'ridan chaqirilyapti
+        (lock ortiqcha — executor max_workers=1 allaqachon serializatsiya
+        qiladi). Bu 2× lock contention'ni olib tashlaydi.
+
+        Args:
+            frame: OpenCV kadr (BGR)
+
+        Returns:
+            List[FaceDetection]: Topilgan yuzlar
+        """
+        loop = asyncio.get_running_loop()
+        # _detect_unlocked — lock siz, chunki executor max_workers=1
+        # bitta thread'da bajaradi (avtomatik serial)
+        return await loop.run_in_executor(self._executor, self._detect_unlocked, frame)
+
+    def detect(self, frame: np.ndarray) -> list[FaceDetection]:
+        """
+        Sync detect — backward compat (test, GUI uchun).
+
+        Bu metod boshqa thread'lardan ham chaqirilishi mumkin, shuning
+        uchun lock kerak. Async path (`detect_async`) lock siz ishlatadi.
+        """
+        with self._inference_lock:
+            return self._detect_unlocked(frame)
+
     def _rescale_detections(
         self,
-        detections: List[FaceDetection],
+        detections: list[FaceDetection],
         scale: float,
-        original_shape: Tuple[int, int]
-    ) -> List[FaceDetection]:
+        original_shape: tuple[int, int]
+    ) -> list[FaceDetection]:
         """
         Downscale qilingan inference natijasini original kadr koordinatalariga qaytarish.
 
@@ -265,8 +315,8 @@ class FaceDetector:
     def _parse_detections(
         self,
         detections: np.ndarray,
-        frame_shape: Tuple[int, int]
-    ) -> List[FaceDetection]:
+        frame_shape: tuple[int, int]
+    ) -> list[FaceDetection]:
         """
         Model natijasini FaceDetection obyektlariga aylantirish.
 
@@ -306,6 +356,22 @@ class FaceDetector:
             ))
 
         return results
+
+    def close(self) -> None:
+        """
+        Executor'ni yopish (graceful shutdown).
+
+        Shared executor (`_owns_executor=False`) yopilmaydi — uni
+        SchoolAgent boshqaradi. Bu offline_sface bilan kollaboratsiya.
+        """
+        if not self._owns_executor:
+            return  # Shared — egasi yopadi
+        try:
+            # wait=True — in-flight inference tugagunicha kutamiz
+            # (timeout: 3s — uzoq cho'zilmasin)
+            self._executor.shutdown(wait=True, cancel_futures=False)
+        except Exception:
+            pass
 
     @property
     def is_loaded(self) -> bool:

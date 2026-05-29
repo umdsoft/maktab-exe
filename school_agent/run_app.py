@@ -13,18 +13,32 @@ Author: Xorazm viloyati Raqamlashtirish bo'limi
 Version: 1.0.0
 """
 
-import sys
+import os
 import socket
+import sys
 import threading
 from pathlib import Path
 
 # Loyiha yo'lini qo'shish
 sys.path.insert(0, str(Path(__file__).parent))
 
-import webview
+# OpenCV thread'larini boshlang'ich bosqichda cheklash (S1.W13)
+# main.py module-level qiladi, lekin run_app.py main.py'ni import qilmaydi.
+# Web MJPEG endpoint ham OpenCV ishlatadi — GIL contention oldini olish.
+import cv2  # noqa: E402
 
-from web.app import create_app
-from utils.logger import get_logger
+cv2.setNumThreads(1)
+cv2.setUseOptimized(True)
+
+import webview  # noqa: E402
+
+from utils.logger import get_logger, setup_logger  # noqa: E402
+from web.app import create_app  # noqa: E402
+
+# Logger setup — S1.W12 (oldin chaqirilmas edi: JSON log + token redact ishlamasdi)
+# AGENT_LOG_JSON=1 env bilan production JSON format
+_json_format = os.environ.get("AGENT_LOG_JSON", "").lower() in ("1", "true", "yes")
+setup_logger(debug=False, json_format=_json_format)
 
 logger = get_logger(__name__)
 
@@ -66,7 +80,7 @@ def main() -> None:
         name="FlaskServer",
     )
     flask_thread.start()
-    logger.info(f"Flask server ishga tushdi: http://127.0.0.1:{port}")
+    logger.info("Flask server ishga tushdi: http://127.0.0.1:%d", port)
 
     # pywebview native oyna
     webview.create_window(

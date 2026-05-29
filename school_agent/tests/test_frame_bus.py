@@ -123,3 +123,40 @@ def test_get_all_stats(bus: FrameBus) -> None:
     assert "c1" in stats and "c2" in stats
     assert stats["c1"]["has_frame"] is True
     assert stats["c1"]["subscribers"] == 0
+
+
+def test_get_latest_jpeg_returns_bytes(bus: FrameBus) -> None:
+    """Q2: get_latest_jpeg BGR ndarray'ni JPEG bytes'ga aylantiradi."""
+    bus.publish("cam-jpg", _make_frame(100))
+    jpeg = bus.get_latest_jpeg("cam-jpg", quality=70)
+    assert jpeg is not None
+    assert isinstance(jpeg, bytes)
+    # JPEG magic bytes (\xff\xd8)
+    assert jpeg[:2] == b"\xff\xd8"
+
+
+def test_get_latest_jpeg_none_for_unknown_camera(bus: FrameBus) -> None:
+    """Mavjud bo'lmagan kamera uchun None."""
+    assert bus.get_latest_jpeg("nonexistent") is None
+
+
+def test_get_latest_jpeg_cached_within_version(bus: FrameBus) -> None:
+    """
+    Q2: Bir xil version uchun encode BIR MARTA bajariladi.
+    2-chi chaqiruv cache'dan oladi (bayt-bay teng).
+    """
+    bus.publish("cam-cache", _make_frame(50))
+    jpeg1 = bus.get_latest_jpeg("cam-cache")
+    jpeg2 = bus.get_latest_jpeg("cam-cache")
+    assert jpeg1 is not None
+    assert jpeg1 is jpeg2 or jpeg1 == jpeg2  # Bir xil object yoki bayt
+
+
+def test_get_latest_jpeg_invalidates_on_new_frame(bus: FrameBus) -> None:
+    """Q2: Yangi frame keldi — cache invalidatsiya, yangi encode."""
+    bus.publish("cam-inv", _make_frame(10))
+    jpeg1 = bus.get_latest_jpeg("cam-inv")
+    bus.publish("cam-inv", _make_frame(200))  # Boshqa qiymat
+    jpeg2 = bus.get_latest_jpeg("cam-inv")
+    # Bayt teng emas (frame boshqa)
+    assert jpeg1 != jpeg2

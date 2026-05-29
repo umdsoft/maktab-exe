@@ -5,10 +5,10 @@ Refaktor before/after solishtirish uchun:
     python -m tests.benchmark_perf
 """
 
-import time
+import gc
 import hashlib
 import sys
-import gc
+import time
 from pathlib import Path
 
 import cv2
@@ -90,7 +90,7 @@ def main():
 
     print("\ncv2.setNumThreads ta'siri:")
     cv2.setNumThreads(4)
-    print(f"  setNumThreads(4):")
+    print("  setNumThreads(4):")
 
     @bench("    detect HD frame x10", 20)
     def _():
@@ -99,7 +99,7 @@ def main():
             cv2.Laplacian(cv2.cvtColor(frame_hd, cv2.COLOR_BGR2GRAY), cv2.CV_32F)
 
     cv2.setNumThreads(1)
-    print(f"  setNumThreads(1) (yangi):")
+    print("  setNumThreads(1) (yangi):")
 
     @bench("    detect HD frame x10", 20)
     def _():

@@ -54,6 +54,9 @@ a = Analysis(
         # Web UI shabloni va static fayllar (v2)
         ('web/templates', 'web/templates'),
         ('web/static', 'web/static'),
+
+        # Scripts (migrate_pii — web/app.py lazy import qiladi)
+        ('scripts', 'scripts'),
     ],
 
     # Yashirin importlar (dinamik yuklanadigan modullar)
@@ -114,7 +117,15 @@ a = Analysis(
         # psutil (Sessiya 5 — watchdog/metrics)
         'psutil',
 
-        # Loyiha modullari (v2 - core paketi)
+        # TurboJPEG (D1 — JPEG encode 2-3× tez, ixtiyoriy)
+        'turbojpeg',
+
+        # Watchdog file watcher (kelajak — file watcher uchun)
+        'watchdog',
+        'watchdog.observers',
+        'watchdog.events',
+
+        # Loyiha modullari (v2 + v2.3 - barcha yangi modullar)
         'core',
         'core.frame_bus',
         'core.metrics',
@@ -126,6 +137,14 @@ a = Analysis(
         'face_queue.local_queue',
         'school',
         'school.school_repository',
+        'school.consent_manager',         # v2.3 — Consent management
+        'utils.audit_log',                # v2.2 — Audit log
+        'utils.backup_manager',           # v2.3 — Backup/restore
+        'utils.jpeg_codec',               # v2.3 — TurboJPEG wrapper
+        'updater.auto_updater',           # v2.3 — Auto-update integration
+        # Migration scripts (web/app.py lazy import qiladi)
+        'scripts',
+        'scripts.migrate_pii',
     ],
 
     # Excludes (keraksiz modullar)

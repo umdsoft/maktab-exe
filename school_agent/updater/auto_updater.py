@@ -28,13 +28,10 @@ Author: Xorazm viloyati Raqamlashtirish bo'limi
 Version: 1.0.0
 """
 
-import os
-import shutil
 import hashlib
-from pathlib import Path
-from typing import Optional, Tuple
+import shutil
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from pathlib import Path
 
 from network.api_client import APIClient
 from utils.logger import get_logger
@@ -108,7 +105,7 @@ class AutoUpdater:
         self,
         api_client: APIClient,
         current_version: str,
-        install_path: Optional[str] = None
+        install_path: str | None = None
     ):
         """
         Yangilovchini yaratish.
@@ -124,7 +121,7 @@ class AutoUpdater:
         self.backup_path = self.install_path / self.BACKUP_DIR
         self.temp_path = self.install_path / self.TEMP_DIR
 
-        self._update_info: Optional[UpdateInfo] = None
+        self._update_info: UpdateInfo | None = None
         self.logger = get_logger(__name__)
 
     async def check_update(self) -> bool:
@@ -168,7 +165,7 @@ class AutoUpdater:
             self.logger.error(f"Versiya tekshirishda xato: {e}")
             return False
 
-    async def download_update(self) -> Optional[Path]:
+    async def download_update(self) -> Path | None:
         """
         Yangilash paketini stream qilib yuklash va on-the-fly hash tekshirish.
 
@@ -241,14 +238,22 @@ class AutoUpdater:
 
     def verify_signature(self, file_path: Path, expected_signature: str) -> bool:
         """
-        Paket imzosini tekshirish.
+        Paket YAXLITLIGINI (integrity) tekshirish — SHA-256 checksum.
+
+        DIQQAT: bu asimmetrik (public-key) IMZO emas, balki SHA-256
+        xesh tekshiruvi. U faylning buzilmaganini kafolatlaydi, lekin
+        AUTENTIKLIK (kim yuborgani) butunlay markaziy server + TLS'ga
+        tayanadi — `expected_signature` aynan o'sha serverdan TLS orqali
+        keladi. Kelajakda haqiqiy code-signing (Ed25519/RSA detached
+        signature + ko'milgan public key) qo'shilsa, supply-chain himoya
+        markaziy server buzilganda ham saqlanadi (yo'l xaritasi: README).
 
         Args:
             file_path: Paket fayli yo'li
-            expected_signature: Kutilgan SHA-256 imzo
+            expected_signature: Kutilgan SHA-256 xesh (hex)
 
         Returns:
-            bool: Imzo to'g'ri
+            bool: Xesh mos keldi (yaxlitlik tasdiqlandi)
         """
         try:
             # SHA-256 hisoblash
@@ -273,12 +278,57 @@ class AutoUpdater:
             self.logger.error(f"Imzo tekshirishda xato: {e}")
             return False
 
-    async def apply_update(self) -> bool:
+    async def wait_queue_drain(
+        self,
+        queue,
+        max_wait_sec: int = 30,
+    ) -> int:
+        """
+        Update'dan oldin queue'dagi SENT items'ni ACK kutish (F.C31).
+
+        Update mid-upload qilinmasin — pending items yo'qoladi.
+        Wait dan keyin qoldiqlar PENDING'ga qaytariladi (retry).
+
+        Args:
+            queue: LocalQueue instance
+            max_wait_sec: Maksimal kutish
+
+        Returns:
+            int: Qoldiq SENT items soni (0 ideal)
+        """
+        import asyncio as _asyncio
+        start = _asyncio.get_event_loop().time()
+        while _asyncio.get_event_loop().time() - start < max_wait_sec:
+            try:
+                stats = queue.get_stats()
+                sent_count = stats.get("sent", 0)
+                if sent_count == 0:
+                    return 0
+                self.logger.info("Queue drain: %d ta SENT ACK kutilmoqda", sent_count)
+            except Exception:
+                pass
+            await _asyncio.sleep(1.0)
+
+        # Wait timeout — qoldiq SENT'ni PENDING'ga (restart'da retry)
+        try:
+            queue.execute(
+                "UPDATE queue SET status = 'pending' WHERE status = 'sent'"
+            )
+        except Exception as e:
+            self.logger.error("SENT -> PENDING xato: %s", e)
+        return -1  # Timeout
+
+    async def apply_update(self, queue=None) -> bool:
         """
         Yangilashni qo'llash.
 
         To'liq yangilash jarayonini boshqaradi:
-        backup -> stop service -> replace -> start service
+        wait_queue_drain (S1.W3) -> download -> verify -> backup ->
+        stop service -> replace -> start service
+
+        Args:
+            queue: LocalQueue instance — pending uploads kutish uchun.
+                None bo'lsa, queue drain bosqichi o'tkazib yuboriladi.
 
         Returns:
             bool: Yangilash muvaffaqiyatli
@@ -288,6 +338,19 @@ class AutoUpdater:
             return False
 
         try:
+            # S1.W3 — Pending uploads tugashini kutish (mid-upload safety).
+            # Bu queue'da SENT items qolib ketmasligi uchun. Timeout
+            # bo'lsa, SENT items'lar PENDING ga qaytariladi (retry).
+            if queue is not None:
+                self.logger.info("Update oldidan queue drain kutilmoqda...")
+                remaining = await self.wait_queue_drain(queue, max_wait_sec=30)
+                if remaining == 0:
+                    self.logger.info("Queue drain: barcha pending yakunlandi")
+                elif remaining < 0:
+                    self.logger.warning(
+                        "Queue drain timeout — SENT items PENDING ga qaytarildi"
+                    )
+
             # 1. Paketni yuklash
             archive_path = await self.download_update()
             if not archive_path:
@@ -401,30 +464,110 @@ class AutoUpdater:
             self.logger.error(f"Backup yaratishda xato: {e}")
             return False
 
+    # Arxiv ochish xavfsizlik limitlari
+    _MAX_EXTRACT_BYTES = 500 * 1024 * 1024  # 500 MB (decompression bomb himoyasi)
+    _MAX_EXTRACT_ENTRIES = 10_000           # fayllar soni cheklovi
+
     def _extract_update(self, archive_path: Path) -> bool:
         """
-        Yangilash arxivini ochish.
+        Yangilash arxivini XAVFSIZ ochish.
+
+        Himoyalar (defense-in-depth — download imzo/hash tasdiqlangan
+        bo'lsa ham, markaziy server buzilsa ZIP zararli bo'lishi mumkin):
+            1. Zip Slip / path traversal: har bir entry yo'li extract
+               papkasi ICHIDA ekanligi tekshiriladi (absolyut yo'l, `..`,
+               symlink — rad qilinadi).
+            2. Decompression bomb: HAQIQIY yozilgan baytlar sanaladi
+               (header'dagi yolg'on hajmga ishonmaymiz) — limitdan oshsa
+               to'xtatiladi va ochilgan fayllar tozalanadi.
+            3. Entries soni cheklovi (juda ko'p kichik fayl DoS'i).
 
         Args:
             archive_path: Arxiv fayli yo'li
 
         Returns:
-            bool: Muvaffaqiyatli ochildi
+            bool: Muvaffaqiyatli (va xavfsiz) ochildi
         """
+        import stat
         import zipfile
 
+        extract_dir = self.temp_path / "extracted"
         try:
-            extract_dir = self.temp_path / "extracted"
             extract_dir.mkdir(parents=True, exist_ok=True)
+            extract_root = extract_dir.resolve()
+            total_written = 0
 
-            with zipfile.ZipFile(archive_path, 'r') as zip_ref:
-                zip_ref.extractall(extract_dir)
+            with zipfile.ZipFile(archive_path, "r") as zip_ref:
+                infos = zip_ref.infolist()
+                if len(infos) > self._MAX_EXTRACT_ENTRIES:
+                    self.logger.error(
+                        "Arxivda juda ko'p entry (%d > %d) — rad qilindi",
+                        len(infos), self._MAX_EXTRACT_ENTRIES,
+                    )
+                    return False
 
-            self.logger.info("Arxiv ochildi")
+                for info in infos:
+                    name = info.filename
+
+                    # 1a. Absolyut yo'l yoki '..' segment — darhol rad
+                    parts = Path(name).parts
+                    if name.startswith(("/", "\\")) or ".." in parts:
+                        self.logger.error(
+                            "Xavfli arxiv yo'li (path traversal): %r", name
+                        )
+                        return False
+
+                    # 1b. Symlink (unix external_attr yuqori 16 bit) — rad
+                    if stat.S_ISLNK(info.external_attr >> 16):
+                        self.logger.error("Arxivda symlink — rad: %r", name)
+                        return False
+
+                    # 1c. Yakuniy yo'l extract_root ICHIDA ekanligini tasdiq
+                    target = (extract_root / name).resolve()
+                    if target != extract_root and not target.is_relative_to(
+                        extract_root
+                    ):
+                        self.logger.error(
+                            "Arxiv yo'li papkadan chiqib ketadi: %r", name
+                        )
+                        return False
+
+                    # Papka entry — yaratamiz va davom etamiz
+                    if info.is_dir():
+                        target.mkdir(parents=True, exist_ok=True)
+                        continue
+
+                    target.parent.mkdir(parents=True, exist_ok=True)
+
+                    # 2. Entry'ni bo'lakma-bo'lak ochib, haqiqiy hajmni sanash
+                    with zip_ref.open(info, "r") as src, open(target, "wb") as dst:
+                        while True:
+                            chunk = src.read(64 * 1024)
+                            if not chunk:
+                                break
+                            total_written += len(chunk)
+                            if total_written > self._MAX_EXTRACT_BYTES:
+                                self.logger.error(
+                                    "Arxiv juda katta ochiladi (>%d MB) — "
+                                    "decompression bomb shubhasi, rad qilindi",
+                                    self._MAX_EXTRACT_BYTES // (1024 * 1024),
+                                )
+                                # Yarim ochilgan faylni yopib, tozalaymiz
+                                dst.close()
+                                shutil.rmtree(extract_dir, ignore_errors=True)
+                                return False
+                            dst.write(chunk)
+
+            self.logger.info(
+                "Arxiv xavfsiz ochildi (%d entry, %.1f MB)",
+                len(infos), total_written / (1024 * 1024),
+            )
             return True
 
         except Exception as e:
             self.logger.error(f"Arxiv ochishda xato: {e}")
+            # Xato holatida yarim ochilgan fayllarni qoldirmaymiz
+            shutil.rmtree(extract_dir, ignore_errors=True)
             return False
 
     def _replace_files(self) -> bool:
@@ -458,38 +601,89 @@ class AutoUpdater:
             self.logger.error(f"Fayllarni almashtirishda xato: {e}")
             return False
 
-    def _stop_service(self) -> bool:
-        """Windows xizmatini to'xtatish."""
-        import subprocess
+    # A3 — Service restart helper'lar (Windows Service + script fallback)
+    SERVICE_NAME = "SchoolMonitoringAgent"
 
+    def _is_running_as_service(self) -> bool:
+        """Agent Windows Service sifatida ishlayaptimi?"""
+        import os
+        # Service rejimda PARENT_PROCESS = services.exe
         try:
-            result = subprocess.run(
-                ["sc", "stop", "SchoolMonitoringAgent"],
-                capture_output=True,
-                text=True
+            import psutil
+            parent = psutil.Process(os.getppid()).name().lower()
+            return "services" in parent
+        except Exception:
+            return False
+
+    def _stop_service(self) -> bool:
+        """Windows xizmatini to'xtatish — sc.exe to'liq yo'l."""
+        import os
+        import subprocess
+        sc = os.path.join(
+            os.environ.get("SystemRoot", r"C:\Windows"), "System32", "sc.exe"
+        )
+        try:
+            subprocess.run(
+                [sc, "stop", self.SERVICE_NAME],
+                capture_output=True, text=True, shell=False, timeout=30
             )
             self.logger.info("Xizmat to'xtatildi")
             return True
-
         except Exception as e:
-            self.logger.error(f"Xizmat to'xtatishda xato: {e}")
+            self.logger.error("Xizmat to'xtatishda xato: %s", e)
             return False
 
     def _start_service(self) -> bool:
-        """Windows xizmatini ishga tushirish."""
+        """Windows xizmatini ishga tushirish — sc.exe to'liq yo'l."""
+        import os
         import subprocess
-
+        sc = os.path.join(
+            os.environ.get("SystemRoot", r"C:\Windows"), "System32", "sc.exe"
+        )
         try:
-            result = subprocess.run(
-                ["sc", "start", "SchoolMonitoringAgent"],
-                capture_output=True,
-                text=True
+            subprocess.run(
+                [sc, "start", self.SERVICE_NAME],
+                capture_output=True, text=True, shell=False, timeout=30
             )
             self.logger.info("Xizmat ishga tushirildi")
             return True
-
         except Exception as e:
-            self.logger.error(f"Xizmat ishga tushirishda xato: {e}")
+            self.logger.error("Xizmat ishga tushirishda xato: %s", e)
+            return False
+
+    def trigger_self_restart(self) -> bool:
+        """
+        A3 — Update apply qilingandan keyin agent restart.
+
+        Service rejimda: `sc restart` orqali (avval stop, keyin start).
+        Script rejimda: `os.execv` orqali joriy process'ni yangi
+        Python binary bilan almashtiradi (in-place restart).
+
+        Returns:
+            bool: Restart trigger qilindi (process bu nuqtadan keyin
+            ishlamasligi mumkin)
+        """
+        import os
+        import sys
+        try:
+            if self._is_running_as_service():
+                # Service rejim — restart sc orqali
+                self.logger.info("Service restart qilinmoqda...")
+                self._stop_service()
+                import time
+                time.sleep(2)
+                self._start_service()
+                return True
+            else:
+                # Script rejim — os.execv (in-place restart)
+                self.logger.info("Script restart qilinmoqda (os.execv)...")
+                python = sys.executable
+                argv = [python] + sys.argv
+                # NB: bu nuqtadan keyin kod ishlamaydi
+                os.execv(python, argv)
+                return True
+        except Exception as e:
+            self.logger.error("Self-restart xatosi: %s", e)
             return False
 
     def _compare_versions(self, v1: str, v2: str) -> int:
@@ -541,7 +735,7 @@ class AutoUpdater:
             self.logger.error(f"Tozalashda xato: {e}")
 
     @property
-    def update_info(self) -> Optional[UpdateInfo]:
+    def update_info(self) -> UpdateInfo | None:
         """Yangilash ma'lumotlari (agar mavjud)."""
         return self._update_info
 

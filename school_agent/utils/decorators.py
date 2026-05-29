@@ -11,10 +11,12 @@ Author: Xorazm viloyati Raqamlashtirish bo'limi
 Version: 2.0.0
 """
 
+import asyncio
 import functools
 import time
-import asyncio
-from typing import TypeVar, Callable, Any, Optional, Union, Type, Tuple
+from collections.abc import Callable
+from typing import Any, TypeVar
+
 from utils.logger import get_logger
 
 T = TypeVar('T')
@@ -22,7 +24,7 @@ T = TypeVar('T')
 
 def safe_operation(
     default_return: Any = None,
-    exceptions: Tuple[Type[Exception], ...] = (Exception,),
+    exceptions: tuple[type[Exception], ...] = (Exception,),
     log_error: bool = True,
     reraise: bool = False
 ) -> Callable:
@@ -79,7 +81,7 @@ def retry(
     max_attempts: int = 3,
     delay: float = 1.0,
     backoff: float = 2.0,
-    exceptions: Tuple[Type[Exception], ...] = (Exception,)
+    exceptions: tuple[type[Exception], ...] = (Exception,)
 ) -> Callable:
     """
     Qayta urinish dekoratori.
@@ -250,7 +252,7 @@ class OperationResult:
         self,
         success: bool,
         value: Any = None,
-        error: Optional[str] = None
+        error: str | None = None
     ):
         self.success = success
         self.value = value

@@ -180,6 +180,67 @@
         }
       },
       "additionalProperties": false
+    },
+    "runtime": {
+      "type": "object",
+      "description": "Ishlash vaqti parametrlari (kuchsiz HW uchun moslash)",
+      "properties": {
+        "max_inflight_tasks": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 500,
+          "default": 50,
+          "description": "Maksimal in-flight async task (backpressure)"
+        },
+        "shutdown_timeout_sec": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 30,
+          "default": 5,
+          "description": "Graceful shutdown maksimal vaqti"
+        },
+        "watchdog_ram_threshold": {
+          "type": "number",
+          "minimum": 50,
+          "maximum": 95,
+          "default": 80,
+          "description": "RAM bosimi (%) — backpressure kuchaytirish"
+        },
+        "watchdog_disk_threshold": {
+          "type": "number",
+          "minimum": 70,
+          "maximum": 99,
+          "default": 90,
+          "description": "Disk bosimi (%) — cleanup majburiy"
+        },
+        "watchdog_check_interval_sec": {
+          "type": "number",
+          "minimum": 2,
+          "maximum": 60,
+          "default": 10,
+          "description": "Watchdog tekshiruv intervali"
+        },
+        "detector_pool_size": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16,
+          "default": 0,
+          "description": "Parallel ONNX detect worker'lar (0 = auto). 10-12 kamera uchun 4-6"
+        },
+        "capture_queue_size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "default": 4,
+          "description": "Per-camera capture queue (drop-oldest backpressure)"
+        },
+        "pipeline_enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Multi-camera parallel pipeline (>= 2 kamera uchun)"
+        }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

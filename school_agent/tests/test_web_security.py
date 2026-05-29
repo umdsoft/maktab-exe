@@ -4,7 +4,6 @@ Web xavfsizlik testlari — auth, CSRF, rate limit, headers.
 
 import os
 import tempfile
-from pathlib import Path
 
 import pytest
 

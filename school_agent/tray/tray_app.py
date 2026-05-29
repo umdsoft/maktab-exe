@@ -29,13 +29,13 @@ Version: 1.0.0
 """
 
 import threading
-from pathlib import Path
-from typing import Optional, Callable
-from enum import Enum
+from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
 
-from PIL import Image
 import pystray
+from PIL import Image
 
 from utils.logger import get_logger
 
@@ -67,7 +67,7 @@ class TrayState:
     queue_size: int = 0
     cameras_online: int = 0
     cameras_total: int = 0
-    last_error: Optional[str] = None
+    last_error: str | None = None
 
 
 class TrayApp:
@@ -113,24 +113,62 @@ class TrayApp:
         self,
         school_code: str,
         version: str,
-        admin_password: str = "admin123"
+        admin_password: str | None = None,
+        data_dir: str | None = None,
     ):
         """
         Tray ilovasini yaratish.
 
+        Parol manbai (priority bo'yicha):
+            1. `admin_password` argument (explicit, masalan, sozlamalar UI orqali)
+            2. `AGENT_ADMIN_PASSWORD` env variable
+            3. `data_dir/auth.dat` (web SessionAuth bilan SHARED — yagona parol)
+            4. None — chiqish parol siz (faqat ogohlantirish bilan)
+
         Args:
             school_code: Maktab kodi
             version: Agent versiyasi
-            admin_password: Chiqish uchun admin parol
+            admin_password: Chiqish uchun admin parol (RAM da plaintext qoladi —
+                tavsiya etilmaydi). None bo'lsa, env/auth.dat dan o'qiladi.
+            data_dir: SessionAuth uchun katalog (auth.dat o'qish).
+                None bo'lsa, default `data/`.
         """
+        import os as _os
         self.state = TrayState(school_code=school_code)
         self.version = version
-        self._admin_password = admin_password
+        # SessionAuth orqali web bilan SHARED parol (RAM da plaintext yo'q,
+        # PBKDF2 600k bilan hash, Fernet bilan shifrlangan).
+        self._auth = None
+        self._fallback_password = None
 
-        self._icon: Optional[pystray.Icon] = None
+        if admin_password:
+            # Explicit arg — eski API uchun (RAM da plaintext, ogohlantiramiz)
+            self._fallback_password = admin_password
+        else:
+            env_pw = _os.environ.get("AGENT_ADMIN_PASSWORD")
+            if env_pw:
+                self._fallback_password = env_pw
+            else:
+                # SessionAuth dan o'qish (web bilan shared)
+                try:
+                    from web.security import SessionAuth
+                    _dd = data_dir or str(
+                        Path(__file__).parent.parent / "data"
+                    )
+                    self._auth = SessionAuth(_dd)
+                except Exception as e:
+                    # Web modul ulanmadi — parol siz rejim (xavfsiz emas)
+                    self._fallback_password = None
+                    # Log warning — operator bilishi kerak
+                    import logging
+                    logging.getLogger(__name__).warning(
+                        "SessionAuth yuklanmadi (%s) — tray exit parol siz", e
+                    )
+
+        self._icon: pystray.Icon | None = None
         self._icons: dict = {}
-        self._thread: Optional[threading.Thread] = None
-        self._on_exit: Optional[Callable] = None
+        self._thread: threading.Thread | None = None
+        self._on_exit: Callable | None = None
         self._running = False
         self.logger = get_logger(__name__)
 
@@ -303,7 +341,6 @@ class TrayApp:
 
     def _on_logs_click(self, icon, item) -> None:
         """Loglar menyusi bosilganda."""
-        import os
         import subprocess
 
         log_dir = Path(__file__).parent.parent / "logs"
@@ -339,14 +376,36 @@ class TrayApp:
 
         root.destroy()
 
-        if password == self._admin_password:
+        # Parol tekshirish — SessionAuth (PBKDF2 600k, RAM da hash siz)
+        # yoki fallback (env/explicit, kam xavfsiz).
+        is_valid = False
+        if password is None:
+            return False
+        if self._auth is not None:
+            is_valid = self._auth.verify_password(password)
+        elif self._fallback_password is not None:
+            # Constant-time compare
+            import hmac
+            is_valid = hmac.compare_digest(
+                str(password), str(self._fallback_password)
+            )
+        else:
+            # Hech qanday parol manbai yo'q — chiqish ruxsat berilmaydi
+            import tkinter.messagebox as messagebox
+            messagebox.showerror(
+                "Xato",
+                "Admin parol sozlanmagan. "
+                "Sozlamalar UI orqali parol o'rnating yoki "
+                "AGENT_ADMIN_PASSWORD env o'rnating.",
+            )
+            return False
+
+        if is_valid:
             return True
 
-        if password is not None:
-            # Noto'g'ri parol
-            import tkinter.messagebox as messagebox
-            messagebox.showerror("Xato", "Parol noto'g'ri!")
-
+        # Noto'g'ri parol
+        import tkinter.messagebox as messagebox
+        messagebox.showerror("Xato", "Parol noto'g'ri!")
         return False
 
     def _update_icon(self) -> None:

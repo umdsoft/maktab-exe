@@ -5,11 +5,11 @@ Ishga tushirish:
     python -m tests.smoke_test
 """
 
-import sys
 import io
 import logging
-import tempfile
 import os
+import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -174,8 +174,9 @@ def main() -> int:
 
     # 14. net_monitor shared loop
     section(14, "net_monitor shared loop API")
-    from network.net_monitor import NetworkMonitor
     import inspect
+
+    from network.net_monitor import NetworkMonitor
     sig = inspect.signature(NetworkMonitor.start)
     assert "loop" in sig.parameters
     ok("start(loop=) parametr mavjud")
@@ -188,15 +189,16 @@ def main() -> int:
 
     # 16. Web security
     section(16, "Web security install")
-    from web.security import SessionAuth, CSRFProtection, RateLimiter, install_security
+    from web.security import CSRFProtection, SessionAuth
     assert SessionAuth.DEFAULT_PASSWORD == "admin123"
     assert CSRFProtection.HEADER_NAME == "X-CSRF-Token"
     ok("SessionAuth, CSRF, RateLimiter, install_security mavjud")
 
     # 17. JPEG queue disk encryption
     section(17, "JPEG queue disk shifrlash")
-    from face_queue.local_queue import LocalQueue
     import tempfile as _tmp
+
+    from face_queue.local_queue import LocalQueue
     with _tmp.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         q = LocalQueue(db_path=os.path.join(td, "q.db"), store_on_disk=True)
         assert q.store_on_disk is True
@@ -214,7 +216,6 @@ def main() -> int:
     # 19. Metrics + Watchdog
     section(19, "Core metrics + watchdog")
     from core.metrics import get_metrics
-    from core.watchdog import Watchdog, TaskSupervisor
     m = get_metrics().get_all()
     assert "uptime_seconds" in m
     assert "system" in m

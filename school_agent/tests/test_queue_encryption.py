@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from face_queue.local_queue import LocalQueue, QueueItemStatus
+from face_queue.local_queue import LocalQueue
 
 
 @pytest.fixture

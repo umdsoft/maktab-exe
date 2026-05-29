@@ -5,10 +5,11 @@ Bu fayl barcha testlar uchun umumiy sozlamalar va
 fixtures ni o'z ichiga oladi.
 """
 
-import pytest
-import numpy as np
 from pathlib import Path
 from unittest.mock import Mock
+
+import numpy as np
+import pytest
 
 
 @pytest.fixture(scope="session")

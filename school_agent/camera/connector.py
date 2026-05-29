@@ -28,19 +28,19 @@ Author: Xorazm viloyati Raqamlashtirish bo'limi
 Version: 1.0.0
 """
 
-import time
 import threading
-from typing import Optional, Callable
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
-from queue import Queue, Empty
+from queue import Empty, Queue
 
 import cv2
 import numpy as np
 
 from config.config_manager import CameraConfig
-from utils.logger import get_logger
 from core.frame_bus import get_frame_bus
+from utils.logger import get_logger
 
 
 class ConnectionState(Enum):
@@ -105,11 +105,11 @@ class CameraConnector:
         """
         self.config = config
         self.state = ConnectionState.DISCONNECTED
-        self._capture: Optional[cv2.VideoCapture] = None
-        self._thread: Optional[threading.Thread] = None
+        self._capture: cv2.VideoCapture | None = None
+        self._thread: threading.Thread | None = None
         self._frame_queue: Queue[FrameData] = Queue(maxsize=frame_queue_size)
         self._running = False
-        self._state_callback: Optional[Callable[[ConnectionState], None]] = None
+        self._state_callback: Callable[[ConnectionState], None] | None = None
         self._frame_number = 0
         self._reconnect_attempt = 0
         self.logger = get_logger(__name__)
@@ -122,7 +122,7 @@ class CameraConnector:
             bool: Thread muvaffaqiyatli ishga tushdi
         """
         if self._running:
-            self.logger.warning(f"Kamera {self.config.id} allaqachon ishlayapti")
+            self.logger.warning("Kamera %s allaqachon ishlayapti", self.config.id)
             return False
 
         self._running = True
@@ -136,7 +136,7 @@ class CameraConnector:
         )
         self._thread.start()
 
-        self.logger.info(f"Kamera {self.config.id} thread ishga tushdi")
+        self.logger.info("Kamera %s thread ishga tushdi", self.config.id)
         return True
 
     def stop(self) -> None:
@@ -164,7 +164,7 @@ class CameraConnector:
         self._set_state(ConnectionState.DISCONNECTED)
         self.logger.info(f"Kamera {self.config.id} to'xtatildi")
 
-    def get_frame(self, timeout: float = 1.0) -> Optional[FrameData]:
+    def get_frame(self, timeout: float = 1.0) -> FrameData | None:
         """
         Navbatdan kadr olish.
 

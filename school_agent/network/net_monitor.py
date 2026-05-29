@@ -29,9 +29,9 @@ Version: 1.0.0
 
 import asyncio
 import threading
-from typing import Callable, Optional
+from collections.abc import Callable
+from datetime import UTC, datetime
 from enum import Enum
-from datetime import datetime, timezone
 
 from network.api_client import APIClient
 from utils.logger import get_logger
@@ -100,17 +100,17 @@ class NetworkMonitor:
         self._failure_threshold = failure_threshold
         self._consecutive_failures = 0
         self._consecutive_successes = 0
-        self._status_callback: Optional[Callable[[NetworkStatus, NetworkStatus], None]] = None
+        self._status_callback: Callable[[NetworkStatus, NetworkStatus], None] | None = None
         # threading.Event — atomar, bool race condition'siz
         self._stop_event = threading.Event()
-        self._thread: Optional[threading.Thread] = None
-        self._last_check: Optional[datetime] = None
+        self._thread: threading.Thread | None = None
+        self._last_check: datetime | None = None
         # Shared event loop rejimi (asosiy ish — main.py SharedLoop bilan)
-        self._shared_loop: Optional[asyncio.AbstractEventLoop] = None
-        self._monitor_task: Optional[asyncio.Future] = None
+        self._shared_loop: asyncio.AbstractEventLoop | None = None
+        self._monitor_task: asyncio.Future | None = None
         self.logger = get_logger(__name__)
 
-    def start(self, loop: Optional[asyncio.AbstractEventLoop] = None) -> None:
+    def start(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
         """
         Monitoringni boshlash.
 
@@ -222,7 +222,7 @@ class NetworkMonitor:
                 try:
                     success = await self._check_connection()
                     self._update_status(success)
-                    self._last_check = datetime.now(timezone.utc)
+                    self._last_check = datetime.now(UTC)
                 except Exception as e:
                     self.logger.error(f"Tarmoq tekshiruvi xatosi: {e}")
                     self._update_status(False)
@@ -233,7 +233,7 @@ class NetworkMonitor:
                         asyncio.to_thread(self._stop_event.wait, self._check_interval),
                         timeout=self._check_interval + 1,
                     )
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     pass
         except asyncio.CancelledError:
             self.logger.debug("Monitor task bekor qilindi")
@@ -253,7 +253,7 @@ class NetworkMonitor:
                 try:
                     success = loop.run_until_complete(self._check_connection())
                     self._update_status(success)
-                    self._last_check = datetime.now(timezone.utc)
+                    self._last_check = datetime.now(UTC)
                 except Exception as e:
                     self.logger.error(f"Tarmoq tekshiruvi xatosi: {e}")
                     self._update_status(False)
@@ -325,6 +325,6 @@ class NetworkMonitor:
         return self.status == NetworkStatus.OFFLINE
 
     @property
-    def last_check_time(self) -> Optional[datetime]:
+    def last_check_time(self) -> datetime | None:
         """Oxirgi tekshiruv vaqti."""
         return self._last_check

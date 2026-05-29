@@ -16,9 +16,10 @@ Author: Xorazm viloyati Raqamlashtirish bo'limi
 Version: 1.0.0
 """
 
-from datetime import datetime, timezone, date as _date
-from typing import List, Optional, Dict, Any
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from datetime import date as _date
+from typing import Any
 
 from utils.db_base import BaseRepository
 
@@ -36,7 +37,7 @@ WEEKDAYS = {
 
 def _now() -> str:
     """Joriy UTC vaqt (ISO-8601)."""
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _today() -> str:
@@ -54,12 +55,12 @@ class Classroom:
     created_at: str
     camera_count: int = 0
     student_count: int = 0
-    teacher_id: Optional[int] = None    # sinf rahbari (o'qituvchi)
+    teacher_id: int | None = None    # sinf rahbari (o'qituvchi)
     teacher_name: str = ""              # JOIN orqali (ko'rsatish uchun)
     schedule_from: str = ""            # dars jadvali amal muddati (boshi)
     schedule_to: str = ""              # dars jadvali amal muddati (oxiri)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -73,14 +74,14 @@ class Lesson:
     start_time: str                    # HH:MM
     end_time: str                      # HH:MM
     subject: str = ""                  # fan (ixtiyoriy)
-    teacher_id: Optional[int] = None   # fan o'qituvchisi (yumshoq bog'lanish)
+    teacher_id: int | None = None   # fan o'qituvchisi (yumshoq bog'lanish)
     teacher_name: str = ""             # JOIN orqali (ko'rsatish uchun)
 
     @property
     def weekday_name(self) -> str:
         return WEEKDAYS.get(self.weekday, "?")
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["weekday_name"] = self.weekday_name
         return d
@@ -95,7 +96,7 @@ class Camera:
     rtsp: str
     created_at: str
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -107,7 +108,7 @@ class Mahalla:
     name: str
     created_at: str
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -126,8 +127,10 @@ class Student:
     gender: str = ""                    # 'male' | 'female' | ''
     birth_date: str = ""               # ixtiyoriy tug'ilgan sana (YYYY-MM-DD)
     attendance: str = ATTENDANCE_NONE  # bugungi davomat holati
+    arrived_at: str = ""               # bugun birinchi tanilgan vaqt (keldi)
+    left_at: str = ""                  # bugun oxirgi tanilgan vaqt (ketdi)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -146,13 +149,19 @@ class Teacher:
     created_at: str = ""
     updated_at: str = ""
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
 class SchoolRepository(BaseRepository):
     """
     Maktab tuzilmasi - sinfxona/kamera/o'quvchi CRUD.
+
+    PII shifrlash (v2.1):
+        - Sezgir maydonlar (phone, birth_date) Fernet bilan shifrlangan
+          holda saqlanadi (transparent encrypt/decrypt).
+        - full_name shifrlanmaydi (UI/search/sort uchun zarur).
+        - Backward compat: eski plaintext qiymatlar avtomatik aniqlanadi.
 
     Example:
         repo = SchoolRepository("data/school.db")
@@ -164,6 +173,88 @@ class SchoolRepository(BaseRepository):
         rooms = repo.list_classrooms()  # sanoqlar bilan
         detail = repo.get_classroom(room_id)
     """
+
+    # Shifrlanadigan PII maydonlar default ro'yxati
+    # S3.W15: env var orqali kengaytirish mumkin
+    # AGENT_PII_FIELDS="phone,birth_date,parent_phone"
+    _DEFAULT_PII_FIELDS = ("phone", "birth_date")
+    # Fernet token prefiksi (versiya 0x80) — backward compat aniqlash uchun
+    _FERNET_PREFIX = b"gAAAA"
+
+    def __init__(
+        self,
+        db_path: str = "data/school.db",
+        pii_fields: tuple[str, ...] | None = None,
+    ):
+        # S3.W15: PII fields — argument yoki env var yoki default
+        if pii_fields is not None:
+            self._ENCRYPTED_PII_FIELDS = tuple(pii_fields)
+        else:
+            import os as _os
+            env_fields = _os.environ.get("AGENT_PII_FIELDS", "").strip()
+            if env_fields:
+                self._ENCRYPTED_PII_FIELDS = tuple(
+                    f.strip() for f in env_fields.split(",") if f.strip()
+                )
+            else:
+                self._ENCRYPTED_PII_FIELDS = self._DEFAULT_PII_FIELDS
+
+        # Crypto manager (PII shifrlash uchun)
+        try:
+            from utils.crypto import CryptoManager
+            self._pii_crypto = CryptoManager()
+        except Exception:
+            self._pii_crypto = None  # Test rejimida ishlamasa, plaintext fallback
+        super().__init__(db_path)
+
+    # ============================================================
+    # PII transparent encryption helpers
+    # ============================================================
+
+    def _encrypt_pii(self, value: str) -> str:
+        """Sezgir maydon qiymatini shifrlash (bo'sh bo'lsa hech narsa)."""
+        if not value or not self._pii_crypto:
+            return value
+        try:
+            encrypted = self._pii_crypto.encrypt(value.encode("utf-8"))
+            return encrypted.decode("ascii")  # Fernet base64 = ASCII
+        except Exception:
+            return value
+
+    def _decrypt_pii(self, value: str) -> str:
+        """
+        Sezgir maydon qiymatini deshifrlash.
+
+        Backward compat va xatolarni farqlash:
+            - Plaintext (Fernet prefix yo'q): o'zgartirmaymiz (eski data)
+            - Fernet prefix bor + decrypt OK: plaintext qaytariladi
+            - Fernet prefix bor + decrypt FAIL: log WARNING + masked qaytariladi
+              ("<DECRYPT_ERROR>") — silent fallback corrupted data'ni
+              plaintext deb hisoblamasligi uchun
+        """
+        if not value or not self._pii_crypto:
+            return value
+        encoded = value.encode("ascii", errors="ignore")
+        if not encoded.startswith(self._FERNET_PREFIX):
+            return value  # Plaintext (eski)
+        try:
+            decrypted = self._pii_crypto.decrypt(encoded)
+            return decrypted.decode("utf-8")
+        except Exception as e:
+            # Fernet prefix bor lekin decrypt fail — corrupted yoki key mismatch
+            # Silent return value O'RNIGA, masked qaytaramiz va log qoldiramiz
+            self.logger.warning(
+                "PII decrypt fail (corrupted/key mismatch): %s", e
+            )
+            return "<DECRYPT_ERROR>"
+
+    def _encrypt_pii_dict(self, data: dict[str, Any]) -> dict[str, Any]:
+        """dict ichidagi PII maydonlarni shifrlash (yangi dict qaytaradi)."""
+        result = dict(data)
+        for field in self._ENCRYPTED_PII_FIELDS:
+            if field in result and result[field]:
+                result[field] = self._encrypt_pii(str(result[field]))
+        return result
 
     def _create_tables(self) -> None:
         """Jadvallarni yaratish (FK CASCADE bilan)."""
@@ -271,6 +362,8 @@ class SchoolRepository(BaseRepository):
                 day TEXT NOT NULL,
                 status TEXT NOT NULL,
                 marked_at TEXT NOT NULL,
+                arrived_at TEXT NOT NULL DEFAULT '',
+                left_at TEXT NOT NULL DEFAULT '',
                 UNIQUE (student_id, day),
                 FOREIGN KEY (student_id)
                     REFERENCES students(id) ON DELETE CASCADE
@@ -278,6 +371,14 @@ class SchoolRepository(BaseRepository):
         """)
         self.execute(
             "CREATE INDEX IF NOT EXISTS idx_att_day ON attendance(day)"
+        )
+        # Keldi-ketdi vaqtlari (yuz tanish jonli davomati uchun) — eski
+        # bazalarni moslashtirish. CREATE TABLE'dan KEYIN (jadval mavjud).
+        self._migrate_add_column(
+            "attendance", "arrived_at", "TEXT NOT NULL DEFAULT ''"
+        )
+        self._migrate_add_column(
+            "attendance", "left_at", "TEXT NOT NULL DEFAULT ''"
         )
         self.execute(
             "CREATE INDEX IF NOT EXISTS idx_cam_room ON cameras(classroom_id)"
@@ -323,7 +424,7 @@ class SchoolRepository(BaseRepository):
         "server_url": "https://monitoring.xorazm.uz",
     }
 
-    def get_settings(self) -> Dict[str, str]:
+    def get_settings(self) -> dict[str, str]:
         """
         Maktab sozlamalarini olish (defaultlar bilan birlashtirilgan).
 
@@ -335,7 +436,7 @@ class SchoolRepository(BaseRepository):
             settings[row["key"]] = row["value"]
         return settings
 
-    def save_settings(self, data: Dict[str, Any]) -> bool:
+    def save_settings(self, data: dict[str, Any]) -> bool:
         """
         Maktab sozlamalarini saqlash (upsert).
 
@@ -359,7 +460,7 @@ class SchoolRepository(BaseRepository):
             ok = ok and result.success
         return ok
 
-    def get_stats(self) -> Dict[str, int]:
+    def get_stats(self) -> dict[str, int]:
         """
         Maktab bo'yicha agregat statistika (dashboard uchun).
 
@@ -395,7 +496,7 @@ class SchoolRepository(BaseRepository):
         self,
         student_id: int,
         status: str,
-        day: Optional[str] = None
+        day: str | None = None
     ) -> bool:
         """
         O'quvchi davomatini belgilash (upsert, kun bo'yicha).
@@ -431,11 +532,119 @@ class SchoolRepository(BaseRepository):
         )
         return result.success
 
+    def record_recognition(
+        self,
+        student_code: str,
+        ts: str | None = None,
+        day: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        Yuz tanish natijasini davomatga yozish (keldi-ketdi, jonli UI uchun).
+
+        Birinchi tanishda 'keldi' (arrived_at) belgilanadi; har keyingi
+        tanishda 'ketdi' (left_at = oxirgi ko'rilgan vaqt) yangilanadi.
+        status = 'present'. Agentdan (offline yoki online person_id)
+        chaqiriladi — web UI buni jonli (polling) ko'rsatadi.
+
+        Idempotent va atomik: bir kunda bir o'quvchi uchun bitta yozuv
+        (UNIQUE(student_id, day)); arrived_at faqat birinchi marta yoziladi.
+
+        Args:
+            student_code: Tanilgan shaxs kodi (vektordagi person_id)
+            ts: Tanish vaqti (ISO-8601), None = hozir
+            day: Kun (YYYY-MM-DD), None = bugun
+
+        Returns:
+            dict: {success, student_id, classroom_id, full_name,
+                   arrived_at, left_at, is_new} yoki {success: False, error}
+        """
+        code = (student_code or "").strip()
+        if not code:
+            return {"success": False, "error": "student_code bo'sh"}
+
+        row = self.fetch_one(
+            "SELECT id, classroom_id, full_name "
+            "FROM students WHERE student_code = ?",
+            (code,),
+        )
+        if row is None:
+            return {"success": False, "error": f"O'quvchi topilmadi: {code}"}
+
+        student_id = row["id"]
+        ts = ts or _now()
+        day = day or _today()
+
+        existing = self.fetch_one(
+            "SELECT arrived_at FROM attendance WHERE student_id = ? AND day = ?",
+            (student_id, day),
+        )
+        is_new = existing is None
+        prev_arrived = (existing["arrived_at"] if existing else "") or ""
+
+        # arrived_at faqat bo'sh bo'lsa yoziladi (birinchi tanish) —
+        # keyingi tanishlar faqat left_at (oxirgi ko'rilgan) ni yangilaydi.
+        result = self.execute(
+            """
+            INSERT INTO attendance
+                (student_id, day, status, marked_at, arrived_at, left_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(student_id, day) DO UPDATE SET
+                status = excluded.status,
+                marked_at = excluded.marked_at,
+                arrived_at = CASE
+                    WHEN attendance.arrived_at = '' THEN excluded.arrived_at
+                    ELSE attendance.arrived_at END,
+                left_at = excluded.left_at
+            """,
+            (student_id, day, ATTENDANCE_PRESENT, ts, ts, ts),
+        )
+        if not result.success:
+            return {"success": False, "error": "Davomat yozilmadi"}
+
+        return {
+            "success": True,
+            "student_id": student_id,
+            "classroom_id": row["classroom_id"],
+            "full_name": row["full_name"],
+            "arrived_at": prev_arrived or ts,
+            "left_at": ts,
+            "is_new": is_new,
+        }
+
+    def get_attendance_live(
+        self,
+        classroom_id: int,
+        day: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        Jonli davomat snapshot (polling endpoint uchun).
+
+        Returns:
+            dict: {day, server_time, summary, students:[{id, status,
+                   arrived_at, left_at}]}
+        """
+        day = day or _today()
+        students = self.list_students(classroom_id, day)
+        return {
+            "day": day,
+            "server_time": _now(),
+            "summary": self.get_attendance_summary(classroom_id, day),
+            "students": [
+                {
+                    "id": s.id,
+                    "status": s.attendance,
+                    "arrived_at": s.arrived_at,
+                    "left_at": s.left_at,
+                }
+                for s in students
+            ],
+        }
+
     def get_student_attendance(
         self,
         student_id: int,
         limit: int = 30
-    ) -> List[Dict[str, str]]:
+    ) -> list[dict[str, str]]:
         """
         O'quvchining davomat tarixi (oxirgi N kun).
 
@@ -465,7 +674,7 @@ class SchoolRepository(BaseRepository):
     def get_student_attendance_stats(
         self,
         student_id: int
-    ) -> Dict[str, int]:
+    ) -> dict[str, int]:
         """O'quvchi davomat statistikasi (jami keldi/kelmadi)."""
         row = self.fetch_one(
             """
@@ -484,8 +693,8 @@ class SchoolRepository(BaseRepository):
     def get_attendance_summary(
         self,
         classroom_id: int,
-        day: Optional[str] = None
-    ) -> Dict[str, int]:
+        day: str | None = None
+    ) -> dict[str, int]:
         """
         Sinfxona uchun kunlik davomat xulosasi.
 
@@ -520,7 +729,7 @@ class SchoolRepository(BaseRepository):
     # =====================================================
 
     @staticmethod
-    def _opt_teacher(teacher_id: Optional[int]) -> Optional[int]:
+    def _opt_teacher(teacher_id: int | None) -> int | None:
         """teacher_id ni xavfsiz int yoki None ga keltirish."""
         try:
             return int(teacher_id) if teacher_id not in (None, "", 0, "0") else None
@@ -532,7 +741,7 @@ class SchoolRepository(BaseRepository):
         name: str,
         floor: int = 1,
         capacity: int = 30,
-        teacher_id: Optional[int] = None
+        teacher_id: int | None = None
     ) -> int:
         """
         Yangi sinfxona qo'shish.
@@ -555,7 +764,7 @@ class SchoolRepository(BaseRepository):
         name: str,
         floor: int,
         capacity: int,
-        teacher_id: Optional[int] = None
+        teacher_id: int | None = None
     ) -> bool:
         """Sinfxonani yangilash (sinf rahbari bilan)."""
         result = self.update(
@@ -580,7 +789,7 @@ class SchoolRepository(BaseRepository):
         result = self.delete("classrooms", "id = ?", (classroom_id,))
         return result.success and result.row_count > 0
 
-    def list_classrooms(self) -> List[Classroom]:
+    def list_classrooms(self) -> list[Classroom]:
         """
         Barcha sinfxonalar (kamera/o'quvchi sanoqlari bilan).
 
@@ -600,7 +809,7 @@ class SchoolRepository(BaseRepository):
         """)
         return [self._row_to_classroom(r) for r in rows]
 
-    def get_classroom(self, classroom_id: int) -> Optional[Classroom]:
+    def get_classroom(self, classroom_id: int) -> Classroom | None:
         """Bitta sinfxonani olish (sanoqlar + sinf rahbari bilan)."""
         r = self.fetch_one("""
             SELECT
@@ -666,7 +875,7 @@ class SchoolRepository(BaseRepository):
         result = self.delete("cameras", "id = ?", (camera_id,))
         return result.success and result.row_count > 0
 
-    def get_camera(self, camera_id: int) -> Optional[Camera]:
+    def get_camera(self, camera_id: int) -> Camera | None:
         """Bitta kamerani ID bo'yicha olish."""
         r = self.fetch_one(
             "SELECT * FROM cameras WHERE id = ?", (camera_id,)
@@ -678,7 +887,7 @@ class SchoolRepository(BaseRepository):
             name=r["name"], rtsp=r["rtsp"], created_at=r["created_at"],
         )
 
-    def list_cameras(self, classroom_id: int) -> List[Camera]:
+    def list_cameras(self, classroom_id: int) -> list[Camera]:
         """Sinfxona kameralari."""
         rows = self.fetch_all(
             "SELECT * FROM cameras WHERE classroom_id = ? ORDER BY id ASC",
@@ -719,7 +928,7 @@ class SchoolRepository(BaseRepository):
         result = self.delete("mahallas", "id = ?", (mahalla_id,))
         return result.success and result.row_count > 0
 
-    def list_mahallas(self, district: Optional[str] = None) -> List[Mahalla]:
+    def list_mahallas(self, district: str | None = None) -> list[Mahalla]:
         """
         Mahallalar ro'yxati (tuman bo'yicha filtr).
 
@@ -775,13 +984,19 @@ class SchoolRepository(BaseRepository):
             school = _clean(settings.get("school_name", ""))[:6] or "MKT"
 
         prefix = f"{district}{school}" or "MKT"
-        return f"{prefix}-{student_id:04d}"
+        # Random 6-belgi suffix — enumerate hujumini bloklash
+        # (oldingi format ketma-ket edi: URGXOR042-0001, 0002, ...
+        #  hujumchi 1-9999 ni iterate qilishi mumkin edi).
+        # Yangi: URGXOR042-0007-A3F9C2 (id ham, random suffix ham)
+        import secrets as _secrets
+        suffix = _secrets.token_hex(3).upper()  # 6 hex belgi
+        return f"{prefix}-{student_id:04d}-{suffix}"
 
     def add_student(
         self,
         classroom_id: int,
         full_name: str,
-        student_code: Optional[str] = None,
+        student_code: str | None = None,
         phone: str = "",
         mahalla: str = "",
         gender: str = "",
@@ -801,7 +1016,8 @@ class SchoolRepository(BaseRepository):
         Returns:
             int: Yangi o'quvchi ID'si (-1 agar xato)
         """
-        result = self.insert("students", {
+        # PII maydonlar (phone, birth_date) shifrlangan saqlanadi
+        data = {
             "classroom_id": classroom_id,
             "student_code": (student_code or "").strip() or "PENDING",
             "full_name": full_name.strip(),
@@ -812,7 +1028,8 @@ class SchoolRepository(BaseRepository):
             "has_photo": 0,
             "has_vector": 0,
             "updated_at": _now(),
-        })
+        }
+        result = self.insert("students", self._encrypt_pii_dict(data))
         if not result.success:
             return -1
 
@@ -837,18 +1054,19 @@ class SchoolRepository(BaseRepository):
         gender: str = "",
         birth_date: str = ""
     ) -> bool:
-        """O'quvchini yangilash."""
+        """O'quvchini yangilash (PII shifrlangan saqlanadi)."""
+        data = {
+            "student_code": student_code.strip(),
+            "full_name": full_name.strip(),
+            "phone": (phone or "").strip(),
+            "mahalla": (mahalla or "").strip(),
+            "gender": (gender or "").strip(),
+            "birth_date": (birth_date or "").strip(),
+            "updated_at": _now(),
+        }
         result = self.update(
             "students",
-            {
-                "student_code": student_code.strip(),
-                "full_name": full_name.strip(),
-                "phone": (phone or "").strip(),
-                "mahalla": (mahalla or "").strip(),
-                "gender": (gender or "").strip(),
-                "birth_date": (birth_date or "").strip(),
-                "updated_at": _now(),
-            },
+            self._encrypt_pii_dict(data),
             "id = ?",
             (student_id,)
         )
@@ -857,11 +1075,11 @@ class SchoolRepository(BaseRepository):
     def set_student_flags(
         self,
         student_id: int,
-        has_photo: Optional[bool] = None,
-        has_vector: Optional[bool] = None
+        has_photo: bool | None = None,
+        has_vector: bool | None = None
     ) -> bool:
         """O'quvchi rasm/vektor holatini belgilash."""
-        data: Dict[str, Any] = {"updated_at": _now()}
+        data: dict[str, Any] = {"updated_at": _now()}
         if has_photo is not None:
             data["has_photo"] = 1 if has_photo else 0
         if has_vector is not None:
@@ -870,24 +1088,30 @@ class SchoolRepository(BaseRepository):
         result = self.update("students", data, "id = ?", (student_id,))
         return result.success and result.row_count > 0
 
-    @staticmethod
-    def _row_to_student(r, attendance: str = ATTENDANCE_NONE) -> Student:
-        """Row -> Student (eski sxemaga chidamli)."""
+    def _row_to_student(self, r, attendance: str = ATTENDANCE_NONE) -> Student:
+        """Row -> Student (eski sxemaga chidamli + PII deshifrlash)."""
         k = r.keys()
+        # PII maydonlarni transparent deshifrlash
+        phone = self._decrypt_pii(r["phone"] if "phone" in k else "")
+        birth_date = self._decrypt_pii(
+            r["birth_date"] if "birth_date" in k else ""
+        )
         return Student(
             id=r["id"], classroom_id=r["classroom_id"],
             student_code=r["student_code"], full_name=r["full_name"],
             has_photo=bool(r["has_photo"]),
             has_vector=bool(r["has_vector"]),
             updated_at=r["updated_at"],
-            phone=r["phone"] if "phone" in k else "",
+            phone=phone,
             mahalla=r["mahalla"] if "mahalla" in k else "",
             gender=r["gender"] if "gender" in k else "",
-            birth_date=r["birth_date"] if "birth_date" in k else "",
+            birth_date=birth_date,
             attendance=attendance,
+            arrived_at=r["att_arrived"] if "att_arrived" in k else "",
+            left_at=r["att_left"] if "att_left" in k else "",
         )
 
-    def get_student(self, student_id: int) -> Optional[Student]:
+    def get_student(self, student_id: int) -> Student | None:
         """Bitta o'quvchini ID bo'yicha olish."""
         r = self.fetch_one(
             "SELECT * FROM students WHERE id = ?", (student_id,)
@@ -899,11 +1123,101 @@ class SchoolRepository(BaseRepository):
         result = self.delete("students", "id = ?", (student_id,))
         return result.success and result.row_count > 0
 
+    def erase_student_data(self, student_id: int, reason: str = "") -> dict:
+        """
+        Right-to-erasure (E.C25): o'quvchining BARCHA biometrik
+        ma'lumotlarini o'chirish (GDPR-like compliance).
+
+        O'chiriladi:
+            - O'quvchi yozuvi (students table)
+            - Davomat tarixi (attendance table) — CASCADE
+            - Photo fayl (data/photos/<sid>.jpg)
+            - Lokal vektor (local_vectors.db da)
+
+        Audit:
+            Erasure_log table'ga timestamp + reason yoziladi
+            (forensic proof: parol so'rovi qachon va kim tomonidan).
+
+        Args:
+            student_id: O'quvchi ID
+            reason: O'chirish sababi (audit uchun)
+
+        Returns:
+            dict: {success, student_code, erased: {db, photo, vector, attendance}}
+        """
+        student = self.get_student(student_id)
+        if student is None:
+            return {"success": False, "error": "Student not found"}
+
+        result_summary = {
+            "student_code": student.student_code,
+            "erased": {
+                "db_row": False,
+                "photo_file": False,
+                "vector": False,
+                "attendance": False,
+            }
+        }
+
+        # 1. Davomat (CASCADE bo'lishi mumkin, lekin explicit)
+        att_result = self.delete("attendance", "student_id = ?", (student_id,))
+        result_summary["erased"]["attendance"] = att_result.success
+
+        # 2. Photo fayl (yangi web/photo_storage shifrlangan saqlaydi)
+        try:
+            photos_dir = self.db_path.parent / "photos"
+            for ext in (".jpg", ".jpeg", ".png"):
+                p = photos_dir / f"{student_id}{ext}"
+                if p.exists():
+                    # Secure delete: zero overwrite + unlink
+                    try:
+                        size = p.stat().st_size
+                        with open(p, "r+b") as f:
+                            f.write(b"\x00" * size)
+                            f.flush()
+                    except Exception:
+                        pass
+                    p.unlink()
+            result_summary["erased"]["photo_file"] = True
+        except Exception as e:
+            self.logger.warning("Photo erasure xatosi: %s", e)
+
+        # 3. Vector (lokal vektor baza — alohida modul, lekin same data dir)
+        try:
+            from recognition.local_db import LocalDatabase
+            vec_db = LocalDatabase(str(self.db_path.parent / "local_vectors.db"))
+            vec_db.delete_person(student.student_code)
+            vec_db.close()
+            result_summary["erased"]["vector"] = True
+        except Exception as e:
+            self.logger.warning("Vector erasure xatosi: %s", e)
+
+        # 4. Audit log oldin (DB row hali bor)
+        try:
+            from utils.audit_log import audit, Events
+            audit(
+                Events.STUDENT_ERASURE,
+                actor="api",
+                student_id=student_id,
+                student_code=student.student_code,
+                reason=reason or "unspecified",
+                erased=str(result_summary["erased"]),
+            )
+        except Exception:
+            pass
+
+        # 5. DB row (oxirgi — agar yuqoridagilar fail bo'lsa ham hech bo'lmasa rad qoladi)
+        del_result = self.delete("students", "id = ?", (student_id,))
+        result_summary["erased"]["db_row"] = del_result.success and del_result.row_count > 0
+
+        result_summary["success"] = result_summary["erased"]["db_row"]
+        return result_summary
+
     def list_students(
         self,
         classroom_id: int,
-        day: Optional[str] = None
-    ) -> List[Student]:
+        day: str | None = None
+    ) -> list[Student]:
         """
         Sinfxona o'quvchilari (belgilangan kun davomati bilan).
 
@@ -916,7 +1230,9 @@ class SchoolRepository(BaseRepository):
             """
             SELECT
                 s.*,
-                COALESCE(a.status, ?) AS att_status
+                COALESCE(a.status, ?) AS att_status,
+                COALESCE(a.arrived_at, '') AS att_arrived,
+                COALESCE(a.left_at, '') AS att_left
             FROM students s
             LEFT JOIN attendance a
                 ON a.student_id = s.id AND a.day = ?
@@ -934,13 +1250,15 @@ class SchoolRepository(BaseRepository):
     # O'qituvchi (Teacher) - maktab darajasida
     # =====================================================
 
-    @staticmethod
-    def _row_to_teacher(r) -> Teacher:
-        """Row -> Teacher."""
+    def _row_to_teacher(self, r) -> Teacher:
+        """Row -> Teacher (PII deshifrlash bilan)."""
         return Teacher(
             id=r["id"], full_name=r["full_name"],
-            subject=r["subject"], phone=r["phone"], mahalla=r["mahalla"],
-            gender=r["gender"], birth_date=r["birth_date"],
+            subject=r["subject"],
+            phone=self._decrypt_pii(r["phone"]),
+            mahalla=r["mahalla"],
+            gender=r["gender"],
+            birth_date=self._decrypt_pii(r["birth_date"]),
             has_photo=bool(r["has_photo"]),
             has_vector=bool(r["has_vector"]),
             created_at=r["created_at"], updated_at=r["updated_at"],
@@ -957,7 +1275,7 @@ class SchoolRepository(BaseRepository):
     ) -> int:
         """O'qituvchi qo'shish. Returns: yangi ID (-1 agar xato)."""
         now = _now()
-        result = self.insert("teachers", {
+        data = {
             "full_name": full_name.strip(),
             "subject": (subject or "").strip(),
             "phone": (phone or "").strip(),
@@ -968,7 +1286,8 @@ class SchoolRepository(BaseRepository):
             "has_vector": 0,
             "created_at": now,
             "updated_at": now,
-        })
+        }
+        result = self.insert("teachers", self._encrypt_pii_dict(data))
         return result.last_id if result.success else -1
 
     def update_teacher(
@@ -981,18 +1300,19 @@ class SchoolRepository(BaseRepository):
         gender: str = "",
         birth_date: str = ""
     ) -> bool:
-        """O'qituvchini yangilash."""
+        """O'qituvchini yangilash (PII shifrlangan)."""
+        data = {
+            "full_name": full_name.strip(),
+            "subject": (subject or "").strip(),
+            "phone": (phone or "").strip(),
+            "mahalla": (mahalla or "").strip(),
+            "gender": (gender or "").strip(),
+            "birth_date": (birth_date or "").strip(),
+            "updated_at": _now(),
+        }
         result = self.update(
             "teachers",
-            {
-                "full_name": full_name.strip(),
-                "subject": (subject or "").strip(),
-                "phone": (phone or "").strip(),
-                "mahalla": (mahalla or "").strip(),
-                "gender": (gender or "").strip(),
-                "birth_date": (birth_date or "").strip(),
-                "updated_at": _now(),
-            },
+            self._encrypt_pii_dict(data),
             "id = ?",
             (teacher_id,)
         )
@@ -1001,11 +1321,11 @@ class SchoolRepository(BaseRepository):
     def set_teacher_flags(
         self,
         teacher_id: int,
-        has_photo: Optional[bool] = None,
-        has_vector: Optional[bool] = None
+        has_photo: bool | None = None,
+        has_vector: bool | None = None
     ) -> bool:
         """O'qituvchi rasm/vektor holatini belgilash."""
-        data: Dict[str, Any] = {"updated_at": _now()}
+        data: dict[str, Any] = {"updated_at": _now()}
         if has_photo is not None:
             data["has_photo"] = 1 if has_photo else 0
         if has_vector is not None:
@@ -1034,14 +1354,14 @@ class SchoolRepository(BaseRepository):
             return True
         return False
 
-    def get_teacher(self, teacher_id: int) -> Optional[Teacher]:
+    def get_teacher(self, teacher_id: int) -> Teacher | None:
         """Bitta o'qituvchini olish."""
         r = self.fetch_one(
             "SELECT * FROM teachers WHERE id = ?", (teacher_id,)
         )
         return self._row_to_teacher(r) if r else None
 
-    def list_teachers(self) -> List[Teacher]:
+    def list_teachers(self) -> list[Teacher]:
         """Barcha o'qituvchilar (alifbo tartibida)."""
         rows = self.fetch_all(
             "SELECT * FROM teachers ORDER BY full_name ASC"
@@ -1081,7 +1401,7 @@ class SchoolRepository(BaseRepository):
         start_time: str,
         end_time: str,
         subject: str = "",
-        teacher_id: Optional[int] = None
+        teacher_id: int | None = None
     ) -> int:
         """Dars jadvaliga dars qo'shish. Returns: ID (-1 agar xato)."""
         result = self.insert("lessons", {
@@ -1104,7 +1424,7 @@ class SchoolRepository(BaseRepository):
         start_time: str,
         end_time: str,
         subject: str = "",
-        teacher_id: Optional[int] = None
+        teacher_id: int | None = None
     ) -> bool:
         """Darsni yangilash."""
         result = self.update(
@@ -1127,13 +1447,13 @@ class SchoolRepository(BaseRepository):
         result = self.delete("lessons", "id = ?", (lesson_id,))
         return result.success and result.row_count > 0
 
-    def get_lesson(self, lesson_id: int) -> Optional[Lesson]:
+    def get_lesson(self, lesson_id: int) -> Lesson | None:
         r = self.fetch_one(
             self._LESSON_SELECT + " WHERE l.id = ?", (lesson_id,)
         )
         return self._row_to_lesson(r) if r else None
 
-    def list_lessons(self, classroom_id: int) -> List[Lesson]:
+    def list_lessons(self, classroom_id: int) -> list[Lesson]:
         """
         Sinf haftalik dars jadvali (o'qituvchi nomi bilan).
 
@@ -1149,7 +1469,7 @@ class SchoolRepository(BaseRepository):
         )
         return [self._row_to_lesson(r) for r in rows]
 
-    def get_schedule_summaries(self) -> List[Dict[str, Any]]:
+    def get_schedule_summaries(self) -> list[dict[str, Any]]:
         """
         Barcha sinflar dars jadvali xulosasi (umumiy ko'rinish uchun).
 
@@ -1209,7 +1529,7 @@ class SchoolRepository(BaseRepository):
         self,
         classroom_id: int,
         weekday: int
-    ) -> List[Dict[str, str]]:
+    ) -> list[dict[str, str]]:
         """
         Agent uchun: berilgan kunda kamera yozib olishi kerak
         bo'lgan vaqt oynalari (darslar boshlanish-tugash).

@@ -18,9 +18,9 @@ Version: 1.0.0
 """
 
 import tkinter as tk
-from tkinter import ttk, messagebox, simpledialog
-from typing import Optional, Callable
+from collections.abc import Callable
 from pathlib import Path
+from tkinter import messagebox, simpledialog, ttk
 
 from gui.camera_manager import CameraManager
 from gui.classroom_manager import ClassroomManager
@@ -64,7 +64,7 @@ class SettingsDialog:
     # Admin parol (real loyihada config'dan o'qiladi)
     ADMIN_PASSWORD = "admin123"
 
-    def __init__(self, parent: Optional[tk.Tk] = None, config_manager=None):
+    def __init__(self, parent: tk.Tk | None = None, config_manager=None):
         """
         Sozlash oynasini yaratish.
 
@@ -74,16 +74,16 @@ class SettingsDialog:
         """
         self.parent = parent
         self.config_manager = config_manager
-        self._window: Optional[tk.Toplevel] = None
-        self._notebook: Optional[ttk.Notebook] = None
-        self._on_save: Optional[Callable] = None
+        self._window: tk.Toplevel | None = None
+        self._notebook: ttk.Notebook | None = None
+        self._on_save: Callable | None = None
         self._authenticated = False
         self.logger = get_logger(__name__)
 
         # Sub-managers
-        self._camera_manager: Optional[CameraManager] = None
-        self._classroom_manager: Optional[ClassroomManager] = None
-        self._student_manager: Optional[StudentManager] = None
+        self._camera_manager: CameraManager | None = None
+        self._classroom_manager: ClassroomManager | None = None
+        self._student_manager: StudentManager | None = None
 
         # Form variables
         self._vars = {}

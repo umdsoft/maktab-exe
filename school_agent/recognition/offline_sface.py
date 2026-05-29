@@ -30,9 +30,11 @@ Author: Xorazm viloyati Raqamlashtirish bo'limi
 Version: 1.0.0
 """
 
-from pathlib import Path
-from typing import Optional, List, Tuple
+import asyncio
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -90,8 +92,9 @@ class OfflineSFace:
 
     def __init__(
         self,
-        model_path: Optional[str] = None,
-        match_threshold: float = DEFAULT_THRESHOLD
+        model_path: str | None = None,
+        match_threshold: float = DEFAULT_THRESHOLD,
+        executor: ThreadPoolExecutor | None = None,
     ):
         """
         Offline tanuvchini yaratish.
@@ -102,11 +105,71 @@ class OfflineSFace:
         """
         self.model_path = model_path
         self._match_threshold = match_threshold
-        self._recognizer: Optional[cv2.FaceRecognizerSF] = None
+        self._recognizer: cv2.FaceRecognizerSF | None = None
+        # ONNX inference thread-safety + GIL relief — bitta dedicated thread
+        # Shared executor (`executor` param) bo'lsa, face_detector bilan
+        # bitta thread'da seriallashtiriladi (1 thread vs 2).
+        self._inference_lock = threading.Lock()
+        self._executor = executor or ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="onnx-sface"
+        )
+        self._owns_executor = executor is None
         self.logger = get_logger(__name__)
 
         if model_path:
             self.load_model(model_path)
+            # Pre-warm
+            try:
+                self._executor.submit(lambda: None).result(timeout=2.0)
+            except Exception:
+                pass
+
+    async def get_embedding_async(self, face_image: np.ndarray) -> np.ndarray:
+        """
+        Embedding hosil qilish — ONNX dedicated thread'da.
+
+        OPTIMALLASHTIRISH: executor max_workers=1 serializatsiya qiladi,
+        shuning uchun async path lock siz ishlaydi (`_get_embedding_unlocked`).
+
+        Args:
+            face_image: Yuz tasvir (BGR)
+
+        Returns:
+            128-d numpy embedding
+        """
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            self._executor, self._get_embedding_unlocked, face_image
+        )
+
+    async def recognize_async(
+        self,
+        face_image: np.ndarray,
+        local_db: LocalDatabase
+    ) -> RecognitionResult | None:
+        """
+        Yuz tanish — ONNX dedicated thread'da.
+
+        Args:
+            face_image: Yuz tasvir
+            local_db: Lokal vektor bazasi
+
+        Returns:
+            RecognitionResult yoki None
+        """
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            self._executor, self.recognize, face_image, local_db
+        )
+
+    def close(self) -> None:
+        """Executor'ni yopish (faqat shaxsiy bo'lsa)."""
+        if not self._owns_executor:
+            return
+        try:
+            self._executor.shutdown(wait=True, cancel_futures=False)
+        except Exception:
+            pass
 
     def load_model(self, model_path: str) -> bool:
         """
@@ -158,30 +221,36 @@ class OfflineSFace:
         if face_image is None or face_image.size == 0:
             raise ValueError("Bo'sh tasvir berildi")
 
-        # O'lchamni tekshirish va to'g'rilash
+        # Sync chaqiriqlar uchun lock (test/GUI). Async path
+        # `_get_embedding_unlocked` ni to'g'ridan ishlatadi (executor seq).
+        with self._inference_lock:
+            return self._get_embedding_unlocked(face_image)
+
+    def _get_embedding_unlocked(self, face_image: np.ndarray) -> np.ndarray:
+        """Embedding olish lock siz (faqat executor thread'idan chaqiriladi)."""
+        if not self.is_loaded:
+            raise RuntimeError("Model yuklanmagan")
+        if face_image is None or face_image.size == 0:
+            raise ValueError("Bo'sh tasvir berildi")
+
         if face_image.shape[:2] != (112, 112):
             face_image = cv2.resize(face_image, (112, 112))
 
         try:
-            # SFace embedding olish
             embedding = self._recognizer.feature(face_image)
-
-            # Normalize qilish (L2 norm)
             norm = np.linalg.norm(embedding)
             if norm > 0:
                 embedding = embedding / norm
-
             return embedding.flatten()
-
         except Exception as e:
-            self.logger.error(f"Embedding olishda xato: {e}")
-            raise ValueError(f"Embedding hosil qilinmadi: {e}")
+            self.logger.error("Embedding olishda xato: %s", e)
+            raise ValueError(f"Embedding hosil qilinmadi: {e}") from e
 
     def recognize(
         self,
         face_image: np.ndarray,
         local_db: LocalDatabase
-    ) -> Optional[RecognitionResult]:
+    ) -> RecognitionResult | None:
         """
         Yuzni lokal bazada tanish (vektorlashtirilgan, tez).
 
@@ -227,9 +296,9 @@ class OfflineSFace:
     def _match_against_matrix(
         self,
         query: np.ndarray,
-        ids: List[str],
+        ids: list[str],
         matrix: np.ndarray
-    ) -> Optional[Tuple[str, float]]:
+    ) -> tuple[str, float] | None:
         """
         Vektorlashtirilgan moslik qidirish.
 
@@ -303,8 +372,8 @@ class OfflineSFace:
     def find_match(
         self,
         embedding: np.ndarray,
-        embeddings: List[Tuple[str, np.ndarray]]
-    ) -> Optional[Tuple[str, float]]:
+        embeddings: list[tuple[str, np.ndarray]]
+    ) -> tuple[str, float] | None:
         """
         Embedding uchun eng yaqin moslikni topish.
 

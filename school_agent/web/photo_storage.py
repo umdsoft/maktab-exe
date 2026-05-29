@@ -17,13 +17,11 @@ Backward compatibility:
 """
 
 from pathlib import Path
-from typing import Optional
 
 import numpy as np
 
 from utils.crypto import CryptoManager
 from utils.logger import get_logger
-
 
 logger = get_logger(__name__)
 
@@ -80,7 +78,7 @@ class PhotoStorage:
             logger.error(f"Rasm saqlash xatosi {path.name}: {e}")
             return False
 
-    def read(self, path: Path) -> Optional[bytes]:
+    def read(self, path: Path) -> bytes | None:
         """
         Rasmni o'qish (shifrlangan yoki plaintext).
 
@@ -109,7 +107,7 @@ class PhotoStorage:
             logger.error(f"Rasm o'qish xatosi {path.name}: {e}")
             return None
 
-    def decode_cv2(self, path: Path) -> Optional[np.ndarray]:
+    def decode_cv2(self, path: Path) -> np.ndarray | None:
         """
         Rasmni cv2 BGR ndarray sifatida o'qish (vektor yaratish uchun).
 
@@ -133,7 +131,7 @@ class PhotoStorage:
 
 
 # Singleton — bir CryptoManager instansiyasi yetadi
-_STORAGE: Optional[PhotoStorage] = None
+_STORAGE: PhotoStorage | None = None
 
 
 def get_photo_storage() -> PhotoStorage:

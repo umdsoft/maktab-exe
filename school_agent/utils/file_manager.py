@@ -13,12 +13,12 @@ Version: 2.0.0
 
 import json
 import shutil
-from pathlib import Path
-from typing import Optional, Union, Any, BinaryIO, TextIO
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
+from utils.decorators import OperationResult
 from utils.logger import get_logger
-from utils.decorators import safe_operation, OperationResult
 
 
 @dataclass
@@ -57,7 +57,7 @@ class FileManager:
     def __init__(self):
         self.logger = get_logger(__name__)
 
-    def ensure_dir(self, path: Union[str, Path]) -> bool:
+    def ensure_dir(self, path: str | Path) -> bool:
         """
         Papka mavjud bo'lishini ta'minlash.
 
@@ -75,7 +75,7 @@ class FileManager:
             self.logger.error(f"Papka yaratishda xato: {e}")
             return False
 
-    def ensure_parent_dir(self, file_path: Union[str, Path]) -> bool:
+    def ensure_parent_dir(self, file_path: str | Path) -> bool:
         """
         Fayl uchun ota papkani yaratish.
 
@@ -88,7 +88,7 @@ class FileManager:
         path = Path(file_path)
         return self.ensure_dir(path.parent)
 
-    def read_bytes(self, path: Union[str, Path]) -> OperationResult:
+    def read_bytes(self, path: str | Path) -> OperationResult:
         """
         Faylni binary rejimda o'qish.
 
@@ -113,7 +113,7 @@ class FileManager:
 
     def write_bytes(
         self,
-        path: Union[str, Path],
+        path: str | Path,
         data: bytes,
         ensure_parent: bool = True
     ) -> OperationResult:
@@ -144,7 +144,7 @@ class FileManager:
 
     def read_text(
         self,
-        path: Union[str, Path],
+        path: str | Path,
         encoding: str = 'utf-8'
     ) -> OperationResult:
         """
@@ -162,7 +162,7 @@ class FileManager:
             if not path.exists():
                 return OperationResult.fail(f"Fayl topilmadi: {path}")
 
-            with open(path, 'r', encoding=encoding) as f:
+            with open(path, encoding=encoding) as f:
                 text = f.read()
 
             return OperationResult.ok(text)
@@ -172,7 +172,7 @@ class FileManager:
 
     def write_text(
         self,
-        path: Union[str, Path],
+        path: str | Path,
         text: str,
         encoding: str = 'utf-8',
         ensure_parent: bool = True
@@ -205,7 +205,7 @@ class FileManager:
 
     def read_json(
         self,
-        path: Union[str, Path],
+        path: str | Path,
         default: Any = None
     ) -> OperationResult:
         """
@@ -230,7 +230,7 @@ class FileManager:
 
     def write_json(
         self,
-        path: Union[str, Path],
+        path: str | Path,
         data: Any,
         indent: int = 2,
         ensure_ascii: bool = False
@@ -255,8 +255,8 @@ class FileManager:
 
     def copy_file(
         self,
-        src: Union[str, Path],
-        dst: Union[str, Path],
+        src: str | Path,
+        dst: str | Path,
         preserve_metadata: bool = True
     ) -> OperationResult:
         """
@@ -291,8 +291,8 @@ class FileManager:
 
     def copy_tree(
         self,
-        src: Union[str, Path],
-        dst: Union[str, Path]
+        src: str | Path,
+        dst: str | Path
     ) -> OperationResult:
         """
         Papkani rekursiv nusxalash.
@@ -320,7 +320,7 @@ class FileManager:
         except Exception as e:
             return OperationResult.fail(f"Papka nusxalashda xato: {e}")
 
-    def delete_file(self, path: Union[str, Path]) -> OperationResult:
+    def delete_file(self, path: str | Path) -> OperationResult:
         """
         Faylni o'chirish.
 
@@ -339,7 +339,7 @@ class FileManager:
         except Exception as e:
             return OperationResult.fail(f"O'chirishda xato: {e}")
 
-    def delete_tree(self, path: Union[str, Path]) -> OperationResult:
+    def delete_tree(self, path: str | Path) -> OperationResult:
         """
         Papkani rekursiv o'chirish.
 
@@ -358,7 +358,7 @@ class FileManager:
         except Exception as e:
             return OperationResult.fail(f"Papka o'chirishda xato: {e}")
 
-    def get_info(self, path: Union[str, Path]) -> FileInfo:
+    def get_info(self, path: str | Path) -> FileInfo:
         """
         Fayl ma'lumotlarini olish.
 
@@ -379,7 +379,7 @@ class FileManager:
             is_dir=path.is_dir() if exists else False
         )
 
-    def get_size_mb(self, path: Union[str, Path]) -> float:
+    def get_size_mb(self, path: str | Path) -> float:
         """
         Fayl hajmini MB da olish.
 
@@ -394,7 +394,7 @@ class FileManager:
 
 
 # Global instance
-_file_manager: Optional[FileManager] = None
+_file_manager: FileManager | None = None
 
 
 def get_file_manager() -> FileManager:

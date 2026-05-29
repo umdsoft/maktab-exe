@@ -12,8 +12,8 @@ Komponentlar:
 Model: face_detection_yunet_2023mar.onnx
 """
 
+from .cropper import FaceCropper
 from .face_detector import FaceDetector
 from .quality_filter import QualityFilter
-from .cropper import FaceCropper
 
 __all__ = ["FaceDetector", "QualityFilter", "FaceCropper"]

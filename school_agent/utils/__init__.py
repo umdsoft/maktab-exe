@@ -10,7 +10,6 @@ Komponentlar:
 - decorators: Yordamchi dekoratorlar (DRY)
 - file_manager: Fayl operatsiyalari (DRY)
 - db_base: Database baza klassi (DRY)
-- async_helper: Async yordamchilar
 
 Xavfsizlik:
 - AES-256 (Fernet) shifrlash
@@ -22,26 +21,11 @@ SOLID tamoyillari:
 - Dependency Inversion: Abstrakt klasslar
 """
 
-from .logger import setup_logger, get_logger
 from .crypto import CryptoManager
-from .decorators import (
-    safe_operation,
-    retry,
-    validate_args,
-    log_call,
-    OperationResult
-)
-from .file_manager import FileManager, get_file_manager, FileInfo
-from .db_base import BaseRepository, QueryResult, CRUDMixin
-from .async_helper import (
-    run_async,
-    create_task_safe,
-    run_with_timeout,
-    gather_with_limit,
-    AsyncEventBus,
-    PeriodicTask,
-    get_event_bus
-)
+from .db_base import BaseRepository, CRUDMixin, QueryResult
+from .decorators import OperationResult, log_call, retry, safe_operation, validate_args
+from .file_manager import FileInfo, FileManager, get_file_manager
+from .logger import get_logger, setup_logger
 
 __all__ = [
     # Logger
@@ -67,13 +51,4 @@ __all__ = [
     "BaseRepository",
     "QueryResult",
     "CRUDMixin",
-
-    # Async
-    "run_async",
-    "create_task_safe",
-    "run_with_timeout",
-    "gather_with_limit",
-    "AsyncEventBus",
-    "PeriodicTask",
-    "get_event_bus",
 ]

@@ -9,11 +9,11 @@ Test qilinadigan funksiyalar:
 - _create_metadata(): Metadata yaratish
 """
 
-import pytest
-import numpy as np
-from unittest.mock import Mock
 
-from detection.cropper import FaceCropper, CropResult, CropMetadata
+import numpy as np
+import pytest
+
+from detection.cropper import FaceCropper
 from detection.face_detector import FaceDetection
 
 

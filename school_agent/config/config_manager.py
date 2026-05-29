@@ -31,15 +31,14 @@ Version: 1.0.0
 """
 
 import json
-from pathlib import Path
-from typing import Any, Dict, List, Optional
 from dataclasses import dataclass
+from pathlib import Path
 from threading import Lock
+from typing import Any, Optional
 
 from utils.crypto import CryptoManager
-from utils.logger import get_logger
 from utils.file_manager import get_file_manager
-from utils.decorators import safe_operation
+from utils.logger import get_logger
 
 
 @dataclass
@@ -124,6 +123,34 @@ class OfflineConfig:
     match_threshold: float = 0.55
 
 
+@dataclass
+class RuntimeConfig:
+    """
+    Ishlash vaqti parametrlari (kuchsiz HW uchun moslash).
+
+    Attributes:
+        max_inflight_tasks: Maksimal async task (backpressure)
+        shutdown_timeout_sec: Graceful shutdown maksimal vaqti
+        watchdog_ram_threshold: RAM % chegarasi
+        watchdog_disk_threshold: Disk % chegarasi
+        watchdog_check_interval_sec: Watchdog tekshiruv intervali
+        detector_pool_size: ONNX detect worker'lar soni
+            (0 = auto: min(4, cpu_count // 2))
+            Kuchsiz HW: 2. Server: 4-8. 10-12 kamera uchun 4-6 tavsiya.
+        capture_queue_size: Per-camera capture queue (drop-oldest)
+        pipeline_enabled: Multi-camera parallel pipeline ishlatish
+            (kameralar >= 2 bo'lganda foydali; 1 ta bo'lsa legacy main_loop)
+    """
+    max_inflight_tasks: int = 50
+    shutdown_timeout_sec: float = 5.0
+    watchdog_ram_threshold: float = 80.0
+    watchdog_disk_threshold: float = 90.0
+    watchdog_check_interval_sec: float = 10.0
+    detector_pool_size: int = 0  # 0 = auto
+    capture_queue_size: int = 4
+    pipeline_enabled: bool = True
+
+
 class ConfigManager:
     """
     Konfiguratsiya menejeri - barcha sozlamalarni boshqaradi.
@@ -146,15 +173,23 @@ class ConfigManager:
             print(camera.rtsp)
     """
 
+    # Singleton anti-pattern olib tashlandi (v2.1).
+    # Yangi: oddiy klass — har bir instansiyasi mustaqil.
+    # Eski test/integration kod uchun get_instance() helper qoldirilgan.
     _instance: Optional["ConfigManager"] = None
     _lock = Lock()
 
-    def __new__(cls, config_path: str = "config.json"):
-        """Singleton pattern implementatsiyasi."""
+    @classmethod
+    def get_instance(cls, config_path: str = "config.json") -> "ConfigManager":
+        """
+        Birinchi yaratilgan instansiyani qaytarish (process'da shared).
+
+        Yangi kod oddiy `ConfigManager(path)` ishlatishi mumkin —
+        har biri mustaqil. Singleton kerak bo'lganda shu metod orqali.
+        """
         with cls._lock:
             if cls._instance is None:
-                cls._instance = super().__new__(cls)
-                cls._instance._initialized = False
+                cls._instance = cls(config_path)
             return cls._instance
 
     def __init__(self, config_path: str = "config.json"):
@@ -164,23 +199,22 @@ class ConfigManager:
         Args:
             config_path: Shifrlangan konfiguratsiya fayli yo'li
         """
-        if self._initialized:
-            # Singleton allaqachon yaratilgan, lekin yangi path so'ralgan?
-            # Path o'zgarsa o'zgarganini log qilamiz va e'tiborga olamiz.
-            new_path = self._validate_config_path(config_path)
-            if hasattr(self, "config_path") and self.config_path != new_path:
-                # Production rejimda path o'zgarishi xato — singleton siniqligi
-                # belgisi. Lekin test/CLI uchun moslashish kerak.
-                self.config_path = new_path
-                self._config = {}
-            return
-
         self.config_path = self._validate_config_path(config_path)
         self.schema_path = Path(__file__).parent / "config.schema.json"
-        self._config: Dict[str, Any] = {}
+        self._config: dict[str, Any] = {}
         self._crypto = CryptoManager()
-        self._initialized = True
+        # Hot-reload callback'lar (config o'zgarsa chaqiriladi)
+        self._reload_callbacks: list = []
         self.logger = get_logger(__name__)
+
+    def on_reload(self, callback) -> None:
+        """
+        Config qayta yuklanganda chaqiriladigan callback ro'yxatga olish.
+
+        Args:
+            callback: callable(config_manager) -> None
+        """
+        self._reload_callbacks.append(callback)
 
     @staticmethod
     def _validate_config_path(config_path: str) -> Path:
@@ -238,6 +272,52 @@ class ConfigManager:
 
         return path
 
+    def _apply_overrides(self, config: dict[str, Any]) -> dict[str, Any]:
+        """
+        Per-school config overrides (E.C28).
+
+        Default `config.json` yonida `school_overrides.json` bo'lsa,
+        u config'ga merged bo'ladi (nested dict update). Bu maktab
+        adminga EXE'ni qayta build qilmasdan parametrlarni o'zgartirish
+        imkonini beradi.
+
+        Override format:
+            {
+              "school_code": "XOR-042",
+              "approved_by": "director@school",
+              "approved_at": "2026-05-01",
+              "overrides": {
+                "quality": {"min_face_px": 100},
+                "upload": {"batch_size": 10}
+              }
+            }
+        """
+        overrides_path = self.config_path.parent / "school_overrides.json"
+        if not overrides_path.exists():
+            return config
+        try:
+            import json as _json
+            with open(overrides_path, encoding="utf-8") as f:
+                overrides_doc = _json.load(f)
+            overrides = overrides_doc.get("overrides", {})
+            # Recursive merge
+            def _merge(base: dict, ov: dict) -> dict:
+                for k, v in ov.items():
+                    if k in base and isinstance(base[k], dict) and isinstance(v, dict):
+                        base[k] = _merge(base[k], v)
+                    else:
+                        base[k] = v
+                return base
+            merged = _merge(dict(config), overrides)
+            self.logger.info(
+                "Per-school overrides applied (approved by: %s)",
+                overrides_doc.get("approved_by", "unknown")
+            )
+            return merged
+        except Exception as e:
+            self.logger.warning("Overrides yuklab bo'lmadi: %s", e)
+            return config
+
     def load(self) -> bool:
         """
         Konfiguratsiyani yuklash va validatsiya qilish.
@@ -259,7 +339,7 @@ class ConfigManager:
                 config = self._crypto.decrypt_json(encrypted_path)
                 if config:
                     self.validate(config)
-                    self._config = config
+                    self._config = self._apply_overrides(config)
                     self.logger.info("Shifrlangan konfiguratsiya yuklandi")
                     return True
 
@@ -267,7 +347,7 @@ class ConfigManager:
             result = fm.read_json(self.config_path)
             if result.success and result.value:
                 self.validate(result.value)
-                self._config = result.value
+                self._config = self._apply_overrides(result.value)
                 self.logger.info("Konfiguratsiya yuklandi")
                 return True
 
@@ -283,7 +363,7 @@ class ConfigManager:
             self.logger.error(f"Konfiguratsiya yuklash xatosi: {e}")
             raise
 
-    def _get_default_config(self) -> Dict[str, Any]:
+    def _get_default_config(self) -> dict[str, Any]:
         """Default konfiguratsiya qaytarish."""
         return {
             "school_code": "XOR-000",
@@ -318,14 +398,22 @@ class ConfigManager:
         Konfiguratsiyani qayta yuklash (hot-reload).
 
         Markazdan yangi sozlamalar kelganda chaqiriladi.
+        Barcha ro'yxatga olingan callback'lar chaqiriladi.
 
         Returns:
             bool: Muvaffaqiyatli qayta yuklangan bo'lsa True
         """
         with self._lock:
-            return self.load()
+            ok = self.load()
+        if ok:
+            for cb in self._reload_callbacks:
+                try:
+                    cb(self)
+                except Exception as e:
+                    self.logger.error(f"Reload callback xatosi: {e}")
+        return ok
 
-    def validate(self, config: Dict[str, Any]) -> bool:
+    def validate(self, config: dict[str, Any]) -> bool:
         """
         Konfiguratsiyani JSON Schema bo'yicha validatsiya qilish.
 
@@ -391,7 +479,7 @@ class ConfigManager:
         return self._config.get("auth", {}).get("client_secret", "")
 
     @property
-    def cameras(self) -> List[CameraConfig]:
+    def cameras(self) -> list[CameraConfig]:
         """Kameralar ro'yxati."""
         return [
             CameraConfig(**cam)
@@ -427,3 +515,9 @@ class ConfigManager:
         """Offline rejim sozlamalari."""
         data = self._config.get("offline", {})
         return OfflineConfig(**data) if data else OfflineConfig()
+
+    @property
+    def runtime(self) -> RuntimeConfig:
+        """Ishlash vaqti parametrlari (backpressure, watchdog)."""
+        data = self._config.get("runtime", {})
+        return RuntimeConfig(**data) if data else RuntimeConfig()

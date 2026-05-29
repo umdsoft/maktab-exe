@@ -18,13 +18,11 @@ Author: Xorazm viloyati Raqamlashtirish bo'limi
 Version: 1.0.0
 """
 
-import tkinter as tk
-from tkinter import ttk, messagebox, filedialog
-from typing import Optional, List, Dict, Any
-from pathlib import Path
 import threading
-
-from PIL import Image, ImageTk
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+from typing import Any
 
 from utils.logger import get_logger
 
@@ -57,8 +55,8 @@ class StudentManager:
         """
         self.parent = parent
         self.config_manager = config_manager
-        self._tree: Optional[ttk.Treeview] = None
-        self._students: List[Dict[str, Any]] = []
+        self._tree: ttk.Treeview | None = None
+        self._students: list[dict[str, Any]] = []
         self.logger = get_logger(__name__)
 
         self._create_ui()
@@ -297,7 +295,7 @@ class StudentManager:
         if messagebox.askyesno("Vektor", "Yuz vektorini yaratishni xohlaysizmi?"):
             self._create_vector(item, student_data, file_path)
 
-    def _create_vector(self, item, student_data: Dict, image_path: str) -> None:
+    def _create_vector(self, item, student_data: dict, image_path: str) -> None:
         """Yuz vektorini yaratish."""
         def process():
             try:
@@ -322,7 +320,7 @@ class StudentManager:
                     f"Yuz vektori yaratildi: {student_data['name']}"
                 ))
 
-            except Exception as e:
+            except Exception:
                 self.parent.after(0, lambda: messagebox.showerror(
                     "Xato",
                     f"Vektor yaratishda xato: {e}"
@@ -355,7 +353,7 @@ class StudentManager:
                     "O'quvchilar ro'yxati sinxronlandi!"
                 ))
 
-            except Exception as e:
+            except Exception:
                 self.parent.after(0, lambda: self._status_var.set("Xato"))
                 self.parent.after(0, lambda: messagebox.showerror(
                     "Xato",
@@ -398,7 +396,7 @@ class StudentManager:
 
         messagebox.showinfo("Import", f"Import fayli: {file_path}\n\n(Hali implement qilinmagan)")
 
-    def get_students(self) -> List[Dict[str, Any]]:
+    def get_students(self) -> list[dict[str, Any]]:
         """Barcha o'quvchilar ro'yxatini olish."""
         return self._students.copy()
 
@@ -406,7 +404,7 @@ class StudentManager:
 class StudentDialog:
     """O'quvchi qo'shish/tahrirlash dialogi."""
 
-    def __init__(self, parent, title: str = "O'quvchi", data: Optional[Dict] = None):
+    def __init__(self, parent, title: str = "O'quvchi", data: dict | None = None):
         """
         Dialog yaratish.
 
@@ -415,7 +413,7 @@ class StudentDialog:
             title: Dialog sarlavhasi
             data: Mavjud ma'lumotlar (tahrirlash uchun)
         """
-        self.result: Optional[Dict] = None
+        self.result: dict | None = None
 
         self._dialog = tk.Toplevel(parent)
         self._dialog.title(title)

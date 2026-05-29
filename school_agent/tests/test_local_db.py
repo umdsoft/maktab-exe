@@ -5,12 +5,12 @@ Bu testlar refaktorlangan local_db.py modulini tekshiradi.
 BaseRepository'dan meros olgan versiya.
 """
 
-import pytest
 import tempfile
+from datetime import datetime
 from pathlib import Path
-from datetime import datetime, timezone
 
 import numpy as np
+import pytest
 
 from recognition.local_db import LocalDatabase, PersonVector
 

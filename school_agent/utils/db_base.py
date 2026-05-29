@@ -15,15 +15,15 @@ Version: 2.0.0
 
 import re
 import sqlite3
+import threading
 from abc import ABC, abstractmethod
-from pathlib import Path
-from typing import Optional, List, Dict, Any, Tuple, TypeVar, Generic
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Generic, TypeVar
 
-from utils.logger import get_logger
-from utils.decorators import OperationResult
 from utils.file_manager import get_file_manager
+from utils.logger import get_logger
 
 T = TypeVar('T')
 
@@ -57,10 +57,10 @@ def _safe_identifier(name: str) -> str:
 class QueryResult:
     """SQL so'rov natijasi."""
     success: bool
-    rows: List[Tuple] = None
+    rows: list[tuple] = None
     row_count: int = 0
-    last_id: Optional[int] = None
-    error: Optional[str] = None
+    last_id: int | None = None
+    error: str | None = None
 
     def __bool__(self) -> bool:
         return self.success
@@ -68,7 +68,7 @@ class QueryResult:
     @classmethod
     def ok(
         cls,
-        rows: List[Tuple] = None,
+        rows: list[tuple] = None,
         row_count: int = 0,
         last_id: int = None
     ) -> 'QueryResult':
@@ -121,7 +121,14 @@ class BaseRepository(ABC):
             db_path: Database fayli yo'li
         """
         self.db_path = Path(db_path)
-        self._conn: Optional[sqlite3.Connection] = None
+        self._conn: sqlite3.Connection | None = None
+        # Persistent `self._conn` bir nechta thread'da ulashiladi
+        # (Flask web request thread'lari + agent asosiy thread'i,
+        # check_same_thread=False). RLock — yagona connection/cursor'larni
+        # serializatsiya qiladi (concurrent cursor "recursive use"/korruptsiya
+        # oldini olish). RLock (reentrant): `with transaction(): execute(...)`
+        # kabi nested chaqiruvlar bir thread'da deadlock bo'lmaydi.
+        self._conn_lock = threading.RLock()
         self.logger = get_logger(self.__class__.__name__)
 
         # Papkani yaratish va jadvallarni yaratish
@@ -159,7 +166,11 @@ class BaseRepository(ABC):
         "PRAGMA cache_size=-16384",       # 16 MB (oldin 64 MB)
         "PRAGMA temp_store=MEMORY",
         "PRAGMA mmap_size=67108864",      # 64 MB (oldin 256 MB)
-        "PRAGMA wal_autocheckpoint=1000", # 1000 sahifa = ~4 MB
+        # Checkpoint 250 sahifa (~1 MB) — tez-tez, lekin har checkpoint
+        # qisqaroq (oldin: 1000 sahifa = 4 MB, HDD da 200-500ms stall;
+        # endi 50-100ms). Trade-off: 4× tez-tez checkpoint, lekin har
+        # biri 4× qisqa — UX yaxshilanadi.
+        "PRAGMA wal_autocheckpoint=250",
         "PRAGMA busy_timeout=5000",
         "PRAGMA foreign_keys=ON",
     )
@@ -176,19 +187,43 @@ class BaseRepository(ABC):
 
     def open(self) -> None:
         """Database ulanishini ochish (optimizatsiya bilan)."""
-        if self._conn is None:
-            self._conn = sqlite3.connect(
-                str(self.db_path),
-                check_same_thread=False
-            )
-            self._conn.row_factory = sqlite3.Row
-            self._apply_pragmas(self._conn)
+        with self._conn_lock:
+            if self._conn is None:
+                self._conn = sqlite3.connect(
+                    str(self.db_path),
+                    check_same_thread=False
+                )
+                self._conn.row_factory = sqlite3.Row
+                self._apply_pragmas(self._conn)
+
+    def open_readonly(self) -> "sqlite3.Connection":
+        """
+        D4 — Read-only connection ochish (WAL parallel read).
+
+        Write thread o'z connection'da; read-heavy paths (peek, list, get)
+        alohida read-only connection'da — lock contention pasayadi.
+
+        Returns:
+            sqlite3.Connection (read-only, mode=ro)
+        """
+        # URI mode=ro — read-only, WAL parallel read mumkin
+        uri = f"file:{self.db_path}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        # Read-only uchun PRAGMA cheklangan (faqat query_only va cache)
+        try:
+            conn.execute("PRAGMA query_only = 1")
+            conn.execute("PRAGMA cache_size = -8192")  # 8 MB read cache
+        except Exception:
+            pass
+        return conn
 
     def close(self) -> None:
         """Database ulanishini yopish."""
-        if self._conn:
-            self._conn.close()
-            self._conn = None
+        with self._conn_lock:
+            if self._conn:
+                self._conn.close()
+                self._conn = None
 
     @contextmanager
     def connection(self):
@@ -225,18 +260,21 @@ class BaseRepository(ABC):
                 self.execute("INSERT ...")
                 self.execute("UPDATE ...")
         """
-        self.open()
-        try:
-            yield self._conn
-            self._conn.commit()
-        except Exception:
-            self._conn.rollback()
-            raise
+        # RLock butun tranzaksiya davomida ushlanadi — yozuvchilar
+        # serializatsiya qilinadi (nested execute() bir thread'da OK).
+        with self._conn_lock:
+            self.open()
+            try:
+                yield self._conn
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def execute(
         self,
         sql: str,
-        params: Tuple = (),
+        params: tuple = (),
         commit: bool = True
     ) -> QueryResult:
         """
@@ -251,18 +289,19 @@ class BaseRepository(ABC):
             QueryResult: So'rov natijasi
         """
         try:
-            self.open()
-            cursor = self._conn.cursor()
-            cursor.execute(sql, params)
+            with self._conn_lock:
+                self.open()
+                cursor = self._conn.cursor()
+                cursor.execute(sql, params)
 
-            if commit:
-                self._conn.commit()
+                if commit:
+                    self._conn.commit()
 
-            return QueryResult.ok(
-                rows=cursor.fetchall(),
-                row_count=cursor.rowcount,
-                last_id=cursor.lastrowid
-            )
+                return QueryResult.ok(
+                    rows=cursor.fetchall(),
+                    row_count=cursor.rowcount,
+                    last_id=cursor.lastrowid
+                )
 
         except sqlite3.IntegrityError as e:
             self.logger.warning(f"Integrity xatosi: {e}")
@@ -275,7 +314,7 @@ class BaseRepository(ABC):
     def execute_many(
         self,
         sql: str,
-        params_list: List[Tuple],
+        params_list: list[tuple],
         commit: bool = True
     ) -> QueryResult:
         """
@@ -290,14 +329,15 @@ class BaseRepository(ABC):
             QueryResult: So'rov natijasi
         """
         try:
-            self.open()
-            cursor = self._conn.cursor()
-            cursor.executemany(sql, params_list)
+            with self._conn_lock:
+                self.open()
+                cursor = self._conn.cursor()
+                cursor.executemany(sql, params_list)
 
-            if commit:
-                self._conn.commit()
+                if commit:
+                    self._conn.commit()
 
-            return QueryResult.ok(row_count=cursor.rowcount)
+                return QueryResult.ok(row_count=cursor.rowcount)
 
         except Exception as e:
             self.logger.error(f"SQL xatosi: {e}")
@@ -306,8 +346,8 @@ class BaseRepository(ABC):
     def fetch_one(
         self,
         sql: str,
-        params: Tuple = ()
-    ) -> Optional[sqlite3.Row]:
+        params: tuple = ()
+    ) -> sqlite3.Row | None:
         """
         Bitta qator olish.
 
@@ -326,8 +366,8 @@ class BaseRepository(ABC):
     def fetch_all(
         self,
         sql: str,
-        params: Tuple = ()
-    ) -> List[sqlite3.Row]:
+        params: tuple = ()
+    ) -> list[sqlite3.Row]:
         """
         Barcha qatorlarni olish.
 
@@ -341,7 +381,7 @@ class BaseRepository(ABC):
         result = self.execute(sql, params, commit=False)
         return result.rows if result else []
 
-    def count(self, table: str, where: str = "", params: Tuple = ()) -> int:
+    def count(self, table: str, where: str = "", params: tuple = ()) -> int:
         """
         Qatorlar sonini olish.
 
@@ -363,7 +403,7 @@ class BaseRepository(ABC):
             return result.rows[0][0]
         return 0
 
-    def exists(self, table: str, where: str, params: Tuple = ()) -> bool:
+    def exists(self, table: str, where: str, params: tuple = ()) -> bool:
         """
         Qator mavjudligini tekshirish.
 
@@ -380,7 +420,7 @@ class BaseRepository(ABC):
     def insert(
         self,
         table: str,
-        data: Dict[str, Any]
+        data: dict[str, Any]
     ) -> QueryResult:
         """
         Yangi qator qo'shish.
@@ -393,7 +433,7 @@ class BaseRepository(ABC):
             QueryResult
         """
         table = _safe_identifier(table)
-        columns = ', '.join(_safe_identifier(k) for k in data.keys())
+        columns = ', '.join(_safe_identifier(k) for k in data)
         placeholders = ', '.join(['?'] * len(data))
         sql = f"INSERT INTO {table} ({columns}) VALUES ({placeholders})"
 
@@ -402,9 +442,9 @@ class BaseRepository(ABC):
     def update(
         self,
         table: str,
-        data: Dict[str, Any],
+        data: dict[str, Any],
         where: str,
-        params: Tuple = ()
+        params: tuple = ()
     ) -> QueryResult:
         """
         Qatorlarni yangilash.
@@ -419,7 +459,7 @@ class BaseRepository(ABC):
             QueryResult
         """
         table = _safe_identifier(table)
-        set_clause = ', '.join([f"{_safe_identifier(k)} = ?" for k in data.keys()])
+        set_clause = ', '.join([f"{_safe_identifier(k)} = ?" for k in data])
         sql = f"UPDATE {table} SET {set_clause} WHERE {where}"
 
         return self.execute(sql, tuple(data.values()) + params)
@@ -428,7 +468,7 @@ class BaseRepository(ABC):
         self,
         table: str,
         where: str,
-        params: Tuple = ()
+        params: tuple = ()
     ) -> QueryResult:
         """
         Qatorlarni o'chirish.
@@ -448,8 +488,9 @@ class BaseRepository(ABC):
     def vacuum(self) -> None:
         """Database hajmini optimallashtirish."""
         try:
-            self.open()
-            self._conn.execute("VACUUM")
+            with self._conn_lock:
+                self.open()
+                self._conn.execute("VACUUM")
             self.logger.debug("VACUUM bajarildi")
         except Exception as e:
             self.logger.error(f"VACUUM xatosi: {e}")
@@ -485,7 +526,7 @@ class CRUDMixin(Generic[T]):
         """Row'ni model'ga aylantirish."""
         pass
 
-    def get_by_id(self, id: int) -> Optional[T]:
+    def get_by_id(self, id: int) -> T | None:
         """ID bo'yicha olish."""
         row = self.fetch_one(
             f"SELECT * FROM {self._table} WHERE id = ?",
@@ -493,7 +534,7 @@ class CRUDMixin(Generic[T]):
         )
         return self._row_to_model(row) if row else None
 
-    def get_all(self, limit: int = 100, offset: int = 0) -> List[T]:
+    def get_all(self, limit: int = 100, offset: int = 0) -> list[T]:
         """Barcha qatorlarni olish."""
         rows = self.fetch_all(
             f"SELECT * FROM {self._table} LIMIT ? OFFSET ?",

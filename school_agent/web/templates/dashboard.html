@@ -336,7 +336,33 @@ async function deleteMahalla(id, name) {
     setTimeout(() => location.reload(), 500);
 }
 
-// ---- Tizim monitoring (Sessiya 5 - real-time) ----
+// ---- Tizim monitoring (D.C23 - real-time + sparkline grafik) ----
+// Mini in-memory ring buffer (so'nggi 60 ta sample = 5 daqiqa @5s)
+const __metricsHistory = {
+    ram: [], cpu: [], inflight: [], submitted_rate: []
+};
+let __lastSubmitted = 0;
+
+function __pushSample(arr, v, maxLen = 60) {
+    arr.push(v);
+    if (arr.length > maxLen) arr.shift();
+}
+
+function __sparklineSvg(values, width = 100, height = 25, color = '#3b82f6') {
+    if (values.length < 2) return '';
+    const max = Math.max(...values, 1);
+    const min = Math.min(...values, 0);
+    const range = (max - min) || 1;
+    const points = values.map((v, i) => {
+        const x = (i / (values.length - 1)) * width;
+        const y = height - ((v - min) / range) * (height - 2) - 1;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+    }).join(' ');
+    return `<svg width="${width}" height="${height}" style="display:block">
+        <polyline points="${points}" fill="none" stroke="${color}" stroke-width="1.5"/>
+    </svg>`;
+}
+
 async function updateMetrics() {
     try {
         const r = await fetch('/api/metrics');
@@ -347,18 +373,35 @@ async function updateMetrics() {
         const bus = m.frame_bus || {};
         const $ = (id) => document.getElementById(id);
 
-        // System
-        $('m_ram').textContent = (sys.system_mem_percent ?? '—') + '%';
+        // System + sparkline grafik
+        const ram = sys.system_mem_percent ?? 0;
+        const cpu = sys.process_cpu_percent ?? 0;
+        __pushSample(__metricsHistory.ram, ram);
+        __pushSample(__metricsHistory.cpu, cpu);
+
+        $('m_ram').innerHTML = ram + '% '
+            + __sparklineSvg(__metricsHistory.ram, 60, 18, '#0ea5e9');
         $('m_ram_mb').textContent = (sys.process_rss_mb ?? '—') + ' MB proc';
-        $('m_cpu').textContent = (sys.process_cpu_percent ?? '—') + '%';
+        $('m_cpu').innerHTML = cpu + '% '
+            + __sparklineSvg(__metricsHistory.cpu, 60, 18, '#f59e0b');
         $('m_cpu_sys').textContent = 'sys: ' + (sys.system_cpu_percent ?? '—') + '%';
         $('m_disk').textContent = (sys.disk_usage_percent ?? '—') + '%';
         $('m_uptime').textContent = Math.round(m.uptime_seconds ?? 0);
 
-        // Agent (asinx ishlar)
-        $('m_inflight').textContent = agent.in_flight ?? 0;
+        // Agent (asinx ishlar) — sparkline
+        const inflight = agent.in_flight ?? 0;
+        __pushSample(__metricsHistory.inflight, inflight);
+        $('m_inflight').innerHTML = inflight + ' '
+            + __sparklineSvg(__metricsHistory.inflight, 60, 18, '#2563eb');
         $('m_inflight_max').textContent = 'max ' + (agent.max_inflight ?? '—');
-        $('m_submitted').textContent = agent.submitted ?? 0;
+
+        // Submitted rate (per sec)
+        const submittedNow = agent.submitted ?? 0;
+        const rate = Math.max(0, submittedNow - __lastSubmitted);
+        __lastSubmitted = submittedNow;
+        __pushSample(__metricsHistory.submitted_rate, rate);
+        $('m_submitted').innerHTML = submittedNow + ' '
+            + __sparklineSvg(__metricsHistory.submitted_rate, 60, 18, '#059669');
         $('m_completed').textContent = '✓ ' + (agent.completed ?? 0);
         $('m_dropped').textContent = agent.dropped ?? 0;
         $('m_failed').textContent = 'failed: ' + (agent.failed ?? 0);

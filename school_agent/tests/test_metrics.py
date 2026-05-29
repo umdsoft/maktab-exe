@@ -2,8 +2,6 @@
 Metrics va Watchdog testlari (Sessiya 5).
 """
 
-import os
-import tempfile
 import time
 
 import pytest

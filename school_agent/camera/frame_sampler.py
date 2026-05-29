@@ -28,7 +28,6 @@ Version: 1.0.0
 """
 
 import time
-from typing import Optional
 from dataclasses import dataclass
 
 import cv2
@@ -86,8 +85,9 @@ class FrameSampler:
     # Harakat aniqlash parametrlari
     MOTION_THRESHOLD = 1000  # Minimal harakat piksellari
     MOTION_COOLDOWN = 3.0    # Harakat to'xtagandan keyin kutish (sek)
+    MOTION_CHECK_INTERVAL = 0.5  # MOG2 har 0.5 sek (~2 Hz) — CPU tejaladi
 
-    def __init__(self, config: Optional[SamplingConfig] = None):
+    def __init__(self, config: SamplingConfig | None = None):
         """
         Kadr tanlovchini yaratish.
 
@@ -104,6 +104,7 @@ class FrameSampler:
         self._last_process_time = 0.0
         self._motion_detected = False
         self._motion_last_time = 0.0
+        self._last_motion_check = 0.0  # MOG2 throttle
         self.stats = SamplerStats()
         self.logger = get_logger(__name__)
 
@@ -112,6 +113,12 @@ class FrameSampler:
         Kadrni qayta ishlash kerakligini aniqlash.
 
         FPS va harakat holatiga qarab qaror qabul qiladi.
+
+        Optimallashtirish (v2.1):
+            Motion detection (MOG2) **HAR KADRDA emas**, balki har
+            ~0.5 sek da bir marta ishlaydi (~500ms). Bu CPU isrofini
+            kamaytiradi (oldin: 30 FPS kadr × MOG2 = 5-10 ms × 30 = 200ms/sek;
+            yangi: 2 marta/sek × 5-10ms = 20ms/sek).
 
         Args:
             frame: OpenCV kadr (numpy array)
@@ -122,12 +129,14 @@ class FrameSampler:
         self.stats.total_frames += 1
         current_time = time.time()
 
-        # Harakat tekshirish
-        motion = self.detect_motion(frame)
-        if motion:
-            self._motion_detected = True
-            self._motion_last_time = current_time
-            self.stats.motion_events += 1
+        # Motion detection — har 0.5 sek da bir marta (CPU isrof oldini olish)
+        if current_time - self._last_motion_check >= self.MOTION_CHECK_INTERVAL:
+            self._last_motion_check = current_time
+            motion = self.detect_motion(frame)
+            if motion:
+                self._motion_detected = True
+                self._motion_last_time = current_time
+                self.stats.motion_events += 1
 
         # Cooldown tekshirish
         if self._motion_detected:
@@ -219,6 +228,7 @@ class FrameSampler:
         self._last_process_time = 0.0
         self._motion_detected = False
         self._motion_last_time = 0.0
+        self._last_motion_check = 0.0
         self.stats = SamplerStats()
 
     def get_stats(self) -> SamplerStats:

@@ -5,37 +5,16 @@ Bu fayl quyidagi modullarni test qiladi:
 - decorators: safe_operation, retry, validate_args, log_call
 - file_manager: FileManager operatsiyalari
 - db_base: BaseRepository va QueryResult
-- async_helper: run_async va boshqa async yordamchilar
 """
 
-import pytest
 import tempfile
-import sqlite3
 from pathlib import Path
-from unittest.mock import Mock, patch
-import asyncio
 
-import numpy as np
+import pytest
 
-from utils.decorators import (
-    safe_operation,
-    retry,
-    validate_args,
-    log_call,
-    OperationResult
-)
-from utils.file_manager import FileManager, get_file_manager, FileInfo
 from utils.db_base import BaseRepository, QueryResult
-from utils.async_helper import (
-    run_async,
-    create_task_safe,
-    run_with_timeout,
-    gather_with_limit,
-    AsyncEventBus,
-    PeriodicTask,
-    get_event_bus
-)
-
+from utils.decorators import OperationResult, retry, safe_operation, validate_args
+from utils.file_manager import FileInfo, FileManager, get_file_manager
 
 # =====================================================
 # OperationResult Tests
@@ -393,76 +372,6 @@ class TestBaseRepository:
 
         assert repo.exists("test_table", "name = ?", ("Exists",)) is True
         assert repo.exists("test_table", "name = ?", ("NotExists",)) is False
-
-
-# =====================================================
-# Async Helper Tests
-# =====================================================
-
-class TestAsyncHelper:
-    """Async helper testlari."""
-
-    def test_run_async(self):
-        """run_async funksiyasi."""
-        async def async_func():
-            await asyncio.sleep(0.01)
-            return "async_result"
-
-        result = run_async(async_func())
-        assert result == "async_result"
-
-    def test_run_with_timeout_success(self):
-        """Timeout ichida muvaffaqiyat."""
-        async def quick_func():
-            await asyncio.sleep(0.01)
-            return "quick"
-
-        result = run_async(run_with_timeout(quick_func(), timeout=1.0))
-        assert result == "quick"
-
-    def test_run_with_timeout_exceeded(self):
-        """Timeout oshganda default qaytaradi."""
-        async def slow_func():
-            await asyncio.sleep(10)
-            return "slow"
-
-        result = run_async(run_with_timeout(slow_func(), timeout=0.01, default="timeout"))
-        assert result == "timeout"
-
-    def test_async_event_bus(self):
-        """AsyncEventBus."""
-        results = []
-
-        async def handler(data):
-            results.append(data)
-
-        async def test_events():
-            bus = AsyncEventBus()
-            bus.subscribe("test_event", handler)
-
-            await bus.publish("test_event", {"value": 1})
-            await bus.publish("test_event", {"value": 2})
-
-            return results
-
-        result = run_async(test_events())
-        assert len(result) == 2
-        assert result[0]["value"] == 1
-        assert result[1]["value"] == 2
-
-    def test_gather_with_limit(self):
-        """gather_with_limit."""
-        async def task(n):
-            await asyncio.sleep(0.01)
-            return n * 2
-
-        async def run_tasks():
-            coros = [task(i) for i in range(5)]
-            return await gather_with_limit(coros, limit=2)
-
-        results = run_async(run_tasks())
-        assert len(results) == 5
-        assert results == [0, 2, 4, 6, 8]
 
 
 # =====================================================

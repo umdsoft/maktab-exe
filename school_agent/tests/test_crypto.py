@@ -9,9 +9,8 @@ Test qilinadigan funksiyalar:
 - hash_password()/verify_password(): Parol xeshlash
 """
 
+
 import pytest
-import tempfile
-from pathlib import Path
 
 from utils.crypto import CryptoManager
 

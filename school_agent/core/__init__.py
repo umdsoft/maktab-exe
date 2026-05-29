@@ -9,7 +9,7 @@ Modules:
 
 from core.frame_bus import FrameBus, get_frame_bus
 from core.metrics import MetricsRegistry, get_metrics
-from core.watchdog import Watchdog, TaskSupervisor
+from core.watchdog import TaskSupervisor, Watchdog
 
 __all__ = [
     "FrameBus", "get_frame_bus",

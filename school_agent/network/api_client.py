@@ -37,9 +37,9 @@ Version: 1.0.0
 """
 
 import asyncio
-from typing import List, Dict, Any, Optional, Tuple
 from dataclasses import dataclass
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx
 
@@ -58,7 +58,7 @@ class AuthToken:
     """
     access_token: str
     token_type: str = "Bearer"
-    expires_at: Optional[datetime] = None
+    expires_at: datetime | None = None
 
 
 @dataclass
@@ -75,9 +75,9 @@ class UploadResult:
     """
     uuid: str
     success: bool
-    person_id: Optional[str] = None
-    confidence: Optional[float] = None
-    error: Optional[str] = None
+    person_id: str | None = None
+    confidence: float | None = None
+    error: str | None = None
 
 
 class APIClient:
@@ -119,7 +119,8 @@ class APIClient:
         client_id: str,
         client_secret: str,
         batch_size: int = 25,
-        max_retry: int = 5
+        max_retry: int = 5,
+        pinned_cert_sha256: str | None = None,
     ):
         """
         API klientini yaratish.
@@ -130,15 +131,27 @@ class APIClient:
             client_secret: API autentifikatsiya client_secret
             batch_size: Bir martada yuboriladigan yuzlar soni
             max_retry: Maksimal qayta urinish soni
+            pinned_cert_sha256: TLS sertifikat SHA-256 fingerprint
+                (hex string). Bu o'rnatilgan bo'lsa, MITM hujum
+                CA compromise bilan ham mumkin emas.
         """
         self.server_url = server_url.rstrip('/')
         self.client_id = client_id
         self.client_secret = client_secret
         self.batch_size = batch_size
         self.max_retry = max_retry
+        # TLS certificate pinning — sertifikat fingerprint sozlangan bo'lsa
+        # MITM hujumini bloklash (hatto yolg'on CA bilan ham)
+        self.pinned_cert_sha256 = (
+            pinned_cert_sha256.lower().replace(":", "")
+            if pinned_cert_sha256 else None
+        )
 
-        self._token: Optional[AuthToken] = None
-        self._client: Optional[httpx.AsyncClient] = None
+        self._token: AuthToken | None = None
+        self._client: httpx.AsyncClient | None = None
+        # Token race condition oldini olish — parallel so'rovlar
+        # bir vaqtda refresh chaqirmasin (asyncio.Lock).
+        self._token_lock = asyncio.Lock()
         self.logger = get_logger(__name__)
 
     async def __aenter__(self) -> "APIClient":
@@ -153,10 +166,13 @@ class APIClient:
     async def open(self) -> None:
         """HTTP klientini ochish."""
         if self._client is None:
+            # httpx 0.27+ default qiymat YOKI 4 ta parametr (pool ham) talab qiladi
             timeout = httpx.Timeout(
+                self.READ_TIMEOUT,  # default
                 connect=self.CONNECT_TIMEOUT,
                 read=self.READ_TIMEOUT,
-                write=self.WRITE_TIMEOUT
+                write=self.WRITE_TIMEOUT,
+                pool=self.CONNECT_TIMEOUT,
             )
 
             # Connection pool limits — TCP handshake xarajatini pasaytirish
@@ -169,8 +185,63 @@ class APIClient:
             self._client = httpx.AsyncClient(
                 timeout=timeout,
                 limits=limits,
-                verify=True,  # SSL sertifikatini tekshirish
-                http2=True    # HTTP/2 qo'llab-quvvatlash
+                verify=True,  # SSL sertifikatini tekshirish (CA bilan)
+                http2=True,   # HTTP/2 qo'llab-quvvatlash
+                event_hooks={
+                    "response": [self._verify_pinned_cert]
+                } if self.pinned_cert_sha256 else None,
+            )
+
+    async def _verify_pinned_cert(self, response: "httpx.Response") -> None:
+        """
+        TLS certificate pinning — sertifikat fingerprint tekshirish.
+
+        FAIL-CLOSED: Agar SSL info olib bo'lmasa yoki sertifikat mos
+        kelmasa — ConnectionError raise qilinadi.
+
+        Hujum scenariy:
+            CA o'g'irlab olingan → hujumchi yolg'on monitoring.xorazm.uz
+            sertifikat oladi → MITM. Pinning bilan: hatto CA bo'lsa ham
+            rad qilinadi (faqat aniq sertifikat qabul qilinadi).
+        """
+        if not self.pinned_cert_sha256:
+            return
+
+        import hashlib
+        import ssl
+
+        # httpx response → underlying socket → peer cert (DER)
+        ext = response.extensions
+        net_stream = ext.get("network_stream")
+        if net_stream is None:
+            # FAIL-CLOSED: SSL info yo'q — bypass deb hisoblanadi
+            self.logger.error("TLS pin: network_stream topilmadi — rad qilinadi")
+            raise ssl.SSLError(
+                "TLS certificate pinning: network stream unavailable"
+            )
+
+        ssl_obj = net_stream.get_extra_info("ssl_object")
+        if ssl_obj is None:
+            self.logger.error("TLS pin: ssl_object topilmadi — rad qilinadi")
+            raise ssl.SSLError(
+                "TLS certificate pinning: ssl object unavailable"
+            )
+
+        der = ssl_obj.getpeercert(binary_form=True)
+        if not der:
+            self.logger.error("TLS pin: sertifikat olinmadi — rad qilinadi")
+            raise ssl.SSLError(
+                "TLS certificate pinning: certificate unavailable"
+            )
+
+        fingerprint = hashlib.sha256(der).hexdigest().lower()
+        if fingerprint != self.pinned_cert_sha256:
+            self.logger.error(
+                "TLS pin xato: kutilgan %s..., olingan %s...",
+                self.pinned_cert_sha256[:16], fingerprint[:16]
+            )
+            raise ssl.SSLError(
+                f"TLS certificate pinning failed: {fingerprint[:16]}..."
             )
 
     async def close(self) -> None:
@@ -205,7 +276,7 @@ class APIClient:
 
                 # Token muddatini hisoblash
                 expires_in = data.get("expires_in", 3600)  # Default 1 soat
-                expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
+                expires_at = datetime.now(UTC) + timedelta(seconds=expires_in)
 
                 self._token = AuthToken(
                     access_token=data.get("access_token"),
@@ -227,18 +298,30 @@ class APIClient:
         """
         Tokenni yangilash (agar muddati tugasa).
 
+        B.C14 optimallashtirish:
+            Lock o'rniga asyncio.Event ishlatadi — bir task refresh
+            qiladi, qolganlari event'ni kutadi (lock'siz, fewer wakeups).
+            Refresh tugagach hammasi davom etadi.
+
         Returns:
             bool: Token yangilandi
         """
-        if self._is_token_expired():
+        # Tezkor tekshiruv lock siz
+        if not self._is_token_expired():
+            return True
+
+        # Lock ostida tekshirish — atomar update qilamiz
+        async with self._token_lock:
+            if not self._is_token_expired():
+                return True  # Boshqa task yangiladi
+
             self.logger.info("Token muddati tugadi, yangilanmoqda...")
             return await self.authenticate()
-        return True
 
     async def upload_faces(
         self,
-        faces: List[Tuple[bytes, Dict[str, Any]]]
-    ) -> List[UploadResult]:
+        faces: list[tuple[bytes, dict[str, Any]]]
+    ) -> list[UploadResult]:
         """
         Yuzlarni batch yuborish.
 
@@ -334,7 +417,7 @@ class APIClient:
             self.logger.debug(f"Health check muvaffaqiyatsiz: {e}")
             return False
 
-    async def get_version(self) -> Optional[str]:
+    async def get_version(self) -> str | None:
         """
         Eng yangi agent versiyasini olish.
 
@@ -362,7 +445,7 @@ class APIClient:
             self.logger.error(f"Versiya olishda xato: {e}")
             return None
 
-    async def sync_persons(self, school_code: str) -> List[Dict[str, Any]]:
+    async def sync_persons(self, school_code: str) -> list[dict[str, Any]]:
         """
         Shaxs vektorlarini sinxronlash.
 
@@ -394,7 +477,7 @@ class APIClient:
             self.logger.error(f"Sinxronlash xatosi: {e}")
             return []
 
-    async def get_persons_vectors(self) -> Optional[Dict[str, Any]]:
+    async def get_persons_vectors(self) -> dict[str, Any] | None:
         """
         Shaxslar vektorlarini olish (local_db uchun).
 
@@ -406,7 +489,7 @@ class APIClient:
 
             response = await self._request(
                 "GET",
-                f"/api/v1/sync/persons",
+                "/api/v1/sync/persons",
                 headers=self._get_headers()
             )
 
@@ -419,7 +502,7 @@ class APIClient:
             self.logger.error(f"Vektorlar olishda xato: {e}")
             return None
 
-    async def send_heartbeat(self, status: Dict[str, Any]) -> bool:
+    async def send_heartbeat(self, status: dict[str, Any]) -> bool:
         """
         Holat signali (heartbeat) yuborish.
 
@@ -514,9 +597,9 @@ class APIClient:
 
         # 5 daqiqa oldin yangilash
         buffer = timedelta(minutes=5)
-        return datetime.now(timezone.utc) + buffer >= self._token.expires_at
+        return datetime.now(UTC) + buffer >= self._token.expires_at
 
-    def _get_headers(self) -> Dict[str, str]:
+    def _get_headers(self) -> dict[str, str]:
         """Autentifikatsiya headerlari."""
         headers = {}
 

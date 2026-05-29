@@ -18,8 +18,8 @@ Version: 1.0.0
 """
 
 import tkinter as tk
-from tkinter import ttk, messagebox
-from typing import Optional, List, Dict, Any
+from tkinter import messagebox, ttk
+from typing import Any
 
 from utils.logger import get_logger
 
@@ -51,8 +51,8 @@ class ClassroomManager:
         """
         self.parent = parent
         self.config_manager = config_manager
-        self._tree: Optional[ttk.Treeview] = None
-        self._classrooms: List[Dict[str, Any]] = []
+        self._tree: ttk.Treeview | None = None
+        self._classrooms: list[dict[str, Any]] = []
         self.logger = get_logger(__name__)
 
         self._create_ui()
@@ -198,7 +198,7 @@ class ClassroomManager:
 
         self.logger.info(f"Sinf xona o'chirildi: {room_id}")
 
-    def get_classrooms(self) -> List[Dict[str, Any]]:
+    def get_classrooms(self) -> list[dict[str, Any]]:
         """Barcha sinf xonalar ro'yxatini olish."""
         return self._classrooms.copy()
 
@@ -206,7 +206,7 @@ class ClassroomManager:
 class ClassroomDialog:
     """Sinf xona qo'shish/tahrirlash dialogi."""
 
-    def __init__(self, parent, title: str = "Sinf xona", data: Optional[Dict] = None):
+    def __init__(self, parent, title: str = "Sinf xona", data: dict | None = None):
         """
         Dialog yaratish.
 
@@ -215,7 +215,7 @@ class ClassroomDialog:
             title: Dialog sarlavhasi
             data: Mavjud ma'lumotlar (tahrirlash uchun)
         """
-        self.result: Optional[Dict] = None
+        self.result: dict | None = None
 
         self._dialog = tk.Toplevel(parent)
         self._dialog.title(title)

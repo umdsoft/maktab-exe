@@ -9,12 +9,12 @@ Test qilinadigan funksiyalar:
 - cleanup(): Tozalash
 """
 
-import pytest
-from pathlib import Path
-from datetime import datetime, timedelta
 import tempfile
+from pathlib import Path
 
-from face_queue.local_queue import LocalQueue, QueueItem, QueueItemStatus
+import pytest
+
+from face_queue.local_queue import LocalQueue
 
 
 class TestLocalQueue:

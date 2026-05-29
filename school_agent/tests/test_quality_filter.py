@@ -8,12 +8,12 @@ Test qilinadigan funksiyalar:
 - check_pose(): Poza tekshirish
 """
 
-import pytest
-import numpy as np
-from unittest.mock import Mock
 
-from detection.quality_filter import QualityFilter, QualityResult, RejectReason
+import numpy as np
+import pytest
+
 from detection.face_detector import FaceDetection
+from detection.quality_filter import QualityFilter
 
 
 class TestQualityFilter:

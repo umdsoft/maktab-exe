@@ -13,7 +13,7 @@ Alohida thread'da ishlaydi, observability uchun ham metrika beradi.
 import os
 import threading
 import time
-from typing import Callable, Optional
+from collections.abc import Callable
 
 try:
     import psutil
@@ -21,8 +21,8 @@ try:
 except ImportError:
     _HAS_PSUTIL = False
 
-from utils.logger import get_logger
 from core.metrics import get_metrics
+from utils.logger import get_logger
 
 
 class Watchdog:
@@ -35,8 +35,8 @@ class Watchdog:
         ram_threshold_percent: float = 80.0,
         disk_threshold_percent: float = 90.0,
         check_interval_sec: float = 10.0,
-        on_high_ram: Optional[Callable[[float], None]] = None,
-        on_high_disk: Optional[Callable[[float], None]] = None,
+        on_high_ram: Callable[[float], None] | None = None,
+        on_high_disk: Callable[[float], None] | None = None,
     ):
         self.ram_threshold = ram_threshold_percent
         self.disk_threshold = disk_threshold_percent
@@ -44,7 +44,7 @@ class Watchdog:
         self.on_high_ram = on_high_ram
         self.on_high_disk = on_high_disk
         self._stop_event = threading.Event()
-        self._thread: Optional[threading.Thread] = None
+        self._thread: threading.Thread | None = None
         self._high_ram_active = False
         self._high_disk_active = False
         self.logger = get_logger(__name__)
@@ -140,6 +140,7 @@ class TaskSupervisor:
         self.restart_window = restart_window_sec
         self._tasks: dict = {}  # name -> (thread, restart_times, restart_count)
         self._lock = threading.Lock()
+        self._stop_event = threading.Event()  # graceful shutdown signal
         self.logger = get_logger(__name__)
         get_metrics().register_provider("supervisor", self._get_metrics)
 
@@ -160,13 +161,15 @@ class TaskSupervisor:
             restart_delay: Restart oldidan kutish (sek)
         """
         def _wrapper():
-            while True:
+            while not self._stop_event.is_set():
                 try:
                     target(*args)
                     # Task normal tugadi — restart yo'q
-                    self.logger.info(f"Task '{name}' normal tugadi")
+                    self.logger.info("Task '%s' normal tugadi", name)
                     return
                 except Exception as e:
+                    if self._stop_event.is_set():
+                        return  # Shutdown — restart qilmaymiz
                     with self._lock:
                         info = self._tasks.setdefault(
                             name, {"restarts": [], "crashes": 0}
@@ -182,24 +185,49 @@ class TaskSupervisor:
                         recent = len(info["restarts"])
 
                     self.logger.error(
-                        f"Task '{name}' crash: {e} (so'nggi {self.restart_window}s "
-                        f"da {recent}/{self.max_restarts} restart)"
+                        "Task '%s' crash: %s (so'nggi %ds da %d/%d restart)",
+                        name, e, self.restart_window, recent, self.max_restarts
                     )
                     get_metrics().increment(f"supervisor_crash_{name}")
 
                     if recent >= self.max_restarts:
                         self.logger.error(
-                            f"Task '{name}' juda ko'p crash — restart to'xtatildi"
+                            "Task '%s' juda ko'p crash — restart to'xtatildi", name
                         )
                         return
-                    time.sleep(restart_delay)
+                    # stop_event.wait — restart oldidan stop signal'ni kutamiz
+                    if self._stop_event.wait(timeout=restart_delay):
+                        return
 
-        t = threading.Thread(target=_wrapper, name=f"sup_{name}", daemon=True)
-        t.start()
+        # daemon=False — graceful join uchun
+        t = threading.Thread(target=_wrapper, name=f"sup_{name}", daemon=False)
         with self._lock:
             if name not in self._tasks:
                 self._tasks[name] = {"restarts": [], "crashes": 0}
             self._tasks[name]["thread"] = t
+        t.start()
+        return t
+
+    def stop(self, timeout: float = 5.0) -> None:
+        """
+        Barcha supervisor thread'larini graceful to'xtatish.
+
+        Args:
+            timeout: Har thread uchun maksimal kutish (sek)
+        """
+        self._stop_event.set()
+        with self._lock:
+            threads = [
+                info.get("thread") for info in self._tasks.values()
+                if info.get("thread")
+            ]
+        for t in threads:
+            if t.is_alive():
+                t.join(timeout=timeout)
+                if t.is_alive():
+                    self.logger.warning(
+                        "Supervisor thread '%s' join timeout", t.name
+                    )
 
     def _get_metrics(self) -> dict:
         with self._lock:

@@ -16,7 +16,8 @@ Sections:
 import os
 import threading
 import time
-from typing import Any, Callable, Dict, Optional
+from collections.abc import Callable
+from typing import Any
 
 try:
     import psutil
@@ -30,11 +31,11 @@ class MetricsRegistry:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._providers: Dict[str, Callable[[], Dict[str, Any]]] = {}
-        self._counters: Dict[str, int] = {}
+        self._providers: dict[str, Callable[[], dict[str, Any]]] = {}
+        self._counters: dict[str, int] = {}
         self._started_at = time.time()
 
-    def register_provider(self, name: str, fn: Callable[[], Dict[str, Any]]) -> None:
+    def register_provider(self, name: str, fn: Callable[[], dict[str, Any]]) -> None:
         """Modul o'z metrikalarini taqdim qilish uchun callback ro'yxatga olish."""
         with self._lock:
             self._providers[name] = fn
@@ -44,13 +45,13 @@ class MetricsRegistry:
         with self._lock:
             self._counters[key] = self._counters.get(key, 0) + delta
 
-    def get_all(self) -> Dict[str, Any]:
+    def get_all(self) -> dict[str, Any]:
         """Barcha metrikalarni JSON-friendly dict sifatida olish."""
         with self._lock:
             providers_snapshot = dict(self._providers)
             counters_snapshot = dict(self._counters)
 
-        result: Dict[str, Any] = {
+        result: dict[str, Any] = {
             "uptime_seconds": round(time.time() - self._started_at, 1),
             "timestamp": time.time(),
             "counters": counters_snapshot,
@@ -82,7 +83,7 @@ class MetricsRegistry:
 
 
 # Singleton
-_REGISTRY: Optional[MetricsRegistry] = None
+_REGISTRY: MetricsRegistry | None = None
 _REGISTRY_LOCK = threading.Lock()
 
 

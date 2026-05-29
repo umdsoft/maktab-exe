@@ -1,4 +1,9 @@
-# Maktab Agent — Arxitektura (v2.0)
+# Maktab Agent — Arxitektura (v2.x)
+
+> Versiya yagona manbadan: `school_agent/__init__.py` → `__version__`
+> (kod va diagnostika shundan o'qiydi). Bu hujjat v2.x konkurrensiya
+> modelini tasvirlaydi: shared event loop + (≥2 kamera) DetectorPool +
+> MultiCameraPipeline.
 
 ## Yuqori bosqich ko'rinish
 
@@ -151,10 +156,19 @@ school_agent/
 | Disk > 90% | Watchdog callback | Queue cleanup |
 | Task crash | TaskSupervisor | 3 restart/60s, keyin to'xtaydi |
 
-## Quvurli pipeline (kelajak — hozir asosiy loop)
+## Quvurli pipeline (AMALGA OSHIRILGAN — v2.4)
 
-Hozirgi asosiy loop pipeline'ga aylanmagan (capture→queue→detect→queue→quality stages), lekin yagona event loop bu transition'ga tayyor. Future:
+Multi-camera pipeline endi mavjud va **≥2 kamera** bo'lganda avtomatik
+yoqiladi (`core/pipeline.py` + `core/detector_pool.py`). 1 kamera yoki
+pipeline xatosida legacy `_main_loop`ga fallback bo'ladi
+(`runtime.pipeline_enabled` config bilan boshqariladi).
 
 ```
-[Capture] → asyncio.Queue → [Detect Worker(executor)] → asyncio.Queue → [Upload Worker]
+[Capture thread] → asyncio.Queue(bounded, drop-oldest)
+       → [DetectorPool: N parallel ONNX worker] → quality → crop
+       → on_face_ready (backpressure) → SyncManager.process_face
 ```
+
+Har kamera mustaqil asyncio task'da — birovi blok bo'lsa boshqalari
+ta'sirsiz davom etadi. Detect parallel (pool), shuning uchun 10-12
+kamera ham real-time ishlay oladi.

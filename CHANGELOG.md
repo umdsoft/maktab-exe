@@ -4,6 +4,94 @@ Barcha sezilarli o'zgarishlar shu yerda yoziladi.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
+## [2.3.0] — 2026-05-28 (Variant C — to'liq wiring + autorun)
+
+### Autorun (Windows Service)
+- `scripts/install_service.ps1` + `.bat` — Administrator avtomat ishlatish
+- Avto-start sozlash (`sc config start=auto`) — kompyuter yoqilganda agent fonda
+- Recovery: 60s da 3 marta auto-restart xato bo'lsa
+- Desktop + Start Menu shortcut "Maktab Sozlamalari"
+- UI X bosilganda — faqat UI yopiladi, **service ishlashda davom etadi**
+- `scripts/uninstall_service.ps1` — toza o'chirish (data saqlanadi)
+
+### Offline → Online sync chain (tasdiqlangan + test)
+- ONLINE upload fail → avto OFFLINE fallback → queue.push_async
+- Internet qaytishi (net_monitor callback) → `_schedule_queue_sync` → batch upload + ack
+- Boot ONLINE + pending queue → **avtomatik sync** (W2 bug fix tasdiqlangan)
+- 6 ta integration test (`tests/test_offline_sync_chain.py`)
+
+### Hujjat tozalash
+- Eski refactor/audit hisobotlar olib tashlandi (9 ta md fayl)
+- Faqat 6 ta asosiy hujjat: README, INSTALL, API, ARCHITECTURE, SECURITY, CHANGELOG
+- `__pycache__`, `.pytest_cache` tozalandi
+
+
+
+### Yangi Web API endpointlar
+- `POST /api/admin/backup` — Backup ZIP yaratish
+- `GET /api/admin/backups` — Backup ro'yxat
+- `POST /api/admin/restore` — Backup'dan tiklash (path traversal himoyasi)
+- `POST /api/admin/rotate-key` — DPAPI kalit rotatsiya (MultiFernet)
+- `POST /api/admin/migrate-pii` — Eski plaintext PII'ni encrypted (dry-run mode)
+- `POST /api/admin/reload-config` — Config hot-reload
+- `POST /api/consents` + `GET/DELETE/active` — Consent management (GDPR-like)
+
+### Wiring fix'lar (W1-W15)
+- ConsentManager `sync_manager.process_face()` da real consent check (A1)
+- BackupManager web API + UI orqali tiklash
+- AutoUpdater `main.py`da init + scheduler (har 6 soat) + queue drain
+- Service restart after update (A3)
+- Hot-reload trigger: SIGHUP signal + HTTP endpoint
+- Boot'da pending queue avtomatik sync (BUG FIX)
+- `run_app.py` da setup_logger + cv2.setNumThreads
+- Admin CRUD audit log (8 endpoint)
+- Camera state callback metrika + audit
+
+### Test
+- 312 unit + 20 smoke + **15 yangi endpoint test** = **347+/347+ PASS**
+
+### Docs
+- API.md (yangi) — to'liq REST API hujjati
+- Migration scripts (`scripts/migrate_pii.py`)
+
+### Breaking change
+- `SchoolRepository(db_path)` endi `pii_fields` parametr qabul qiladi (ixtiyoriy)
+- `SyncManager(...)` endi `consent_manager` va `school_code` parametr qabul qiladi (ixtiyoriy)
+
+## [2.2.0] — 2026-05-28 (audit fix)
+
+### Critical regression fix'lar
+- Supervisor thread join (R1) — daemon abrupt o'lim yo'q
+- ONNX async path lock 2× fix (R2)
+- Start guard atomic flag
+- TLS pinning fail-CLOSED
+- Hot-reload callback wire-up
+- Queue push race (disk yoz → DB)
+- CSRF validate simplify
+
+### Performance
+- ONNX shared executor (face_detector + offline_sface)
+- Executor pre-warm
+- Background cache rebuild (opt-in)
+- WAL checkpoint 250 sahifa (HDD stall pasayadi)
+- Token refresh double-checked lock
+
+### Sifat
+- RateLimiter periodic cleanup
+- PII decrypt corrupted aware (`<DECRYPT_ERROR>`)
+- Hardcoded constants → RuntimeConfig
+- Dead code cleanup
+
+### Yangi modullar
+- `core/metrics.py` — MetricsRegistry
+- `core/watchdog.py` — RAM/disk + TaskSupervisor
+- `core/frame_bus.py` — Pub/sub kamera kadrlari (+ JPEG cache)
+- `web/security.py` — Session auth + CSRF + rate limit
+- `web/photo_storage.py` — Transparent Fernet encryption
+- `utils/audit_log.py` — Audit log alohida
+- `utils/backup_manager.py` — Backup ZIP
+- `school/consent_manager.py` — GDPR-like consent
+
 ## [2.0.0] — 2026-05-28
 
 ### 🚀 Performance (eng katta yutuq)

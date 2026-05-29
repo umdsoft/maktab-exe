@@ -24,11 +24,10 @@ Author: Xorazm viloyati Raqamlashtirish bo'limi
 Version: 1.0.0
 """
 
-import uuid
 import hashlib
-from datetime import datetime, timezone
-from typing import Optional, Tuple
-from dataclasses import dataclass, field
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
 import cv2
 import numpy as np
@@ -54,7 +53,7 @@ class CropMetadata:
     school_code: str
     camera_id: str
     captured_at: str
-    bbox: Tuple[int, int, int, int]
+    bbox: tuple[int, int, int, int]
     frame_hash: str
 
 
@@ -72,7 +71,7 @@ class CropResult:
     uuid: str
     jpeg_data: bytes
     metadata: CropMetadata
-    crop_image: Optional[np.ndarray] = None
+    crop_image: np.ndarray | None = None
 
 
 class FaceCropper:
@@ -170,7 +169,7 @@ class FaceCropper:
     def _crop_with_margin(
         self,
         frame: np.ndarray,
-        bbox: Tuple[int, int, int, int]
+        bbox: tuple[int, int, int, int]
     ) -> np.ndarray:
         """
         Yuzni margin bilan kesish.
@@ -225,20 +224,20 @@ class FaceCropper:
         """
         Tasvirni JPEG formatga aylantirish.
 
+        D1: TurboJPEG bo'lsa, 2-3× tez (graceful fallback OpenCV'ga).
+
         Args:
             image: Numpy array tasvir
 
         Returns:
             bytes: JPEG formatdagi tasvir
         """
-        encode_params = [cv2.IMWRITE_JPEG_QUALITY, self._jpeg_quality]
-        success, encoded = cv2.imencode('.jpg', image, encode_params)
-
-        if not success:
+        from utils.jpeg_codec import encode_jpeg
+        result = encode_jpeg(image, quality=self._jpeg_quality)
+        if not result:
             self.logger.error("JPEG kodlashda xato")
             return b''
-
-        return encoded.tobytes()
+        return result
 
     def _generate_uuid(self) -> str:
         """
@@ -273,7 +272,7 @@ class FaceCropper:
         self,
         face_uuid: str,
         camera_id: str,
-        bbox: Tuple[int, int, int, int],
+        bbox: tuple[int, int, int, int],
         frame_hash: str
     ) -> CropMetadata:
         """
@@ -288,7 +287,7 @@ class FaceCropper:
         Returns:
             CropMetadata: To'ldirilgan metadata
         """
-        captured_at = datetime.now(timezone.utc).isoformat()
+        captured_at = datetime.now(UTC).isoformat()
 
         return CropMetadata(
             uuid=face_uuid,

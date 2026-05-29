@@ -32,16 +32,14 @@ Author: Xorazm viloyati Raqamlashtirish bo'limi
 Version: 2.0.0
 """
 
-from datetime import datetime, timezone
-from typing import List, Tuple, Optional
-from dataclasses import dataclass
-
 import threading
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
 import numpy as np
 
-from utils.db_base import BaseRepository
 from utils.crypto import CryptoManager
+from utils.db_base import BaseRepository
 
 
 @dataclass
@@ -104,6 +102,9 @@ class LocalDatabase(BaseRepository):
     # 128-d float32 vektor = 512 bayt; 50 MB ≈ 100K shaxs.
     # Bundan oshsa cache o'chiriladi (har murojaatda decrypt).
     MAX_CACHE_BYTES = 50 * 1024 * 1024
+    # Cache TTL — vaqt o'tib cache eskirgan deb hisoblanadi
+    # (sync_from_server invalidatsiya o'tkazib yuborilgan bo'lsa, safety net).
+    CACHE_TTL_SEC = 300  # 5 daqiqa
 
     def __init__(self, db_path: str = "data/local_vectors.db"):
         """
@@ -113,22 +114,55 @@ class LocalDatabase(BaseRepository):
             db_path: Baza fayli yo'li
         """
         self._crypto = CryptoManager()
-        self._last_sync: Optional[datetime] = None
+        self._last_sync: datetime | None = None
 
         # In-memory embedding keshi (performance).
         # Har tanishda butun bazani deshifrlash o'rniga -
         # bir marta deshifrlab, L2-normalizatsiya qilingan
         # (N, 128) matritsa sifatida xotirada saqlanadi.
-        self._cache_ids: List[str] = []
-        self._cache_matrix: Optional[np.ndarray] = None
+        self._cache_ids: list[str] = []
+        self._cache_matrix: np.ndarray | None = None
         self._cache_dirty: bool = True
+        self._cache_built_at: float = 0.0  # TTL uchun
         self._cache_lock = threading.RLock()
+        # Background rebuild (B.C9) — cache invalidation'dan keyin
+        # background thread rebuild qiladi; recognition davom etadi
+        # (eski cache bilan) yoki online rejimga o'tadi.
+        self._cache_rebuild_lock = threading.Lock()  # Bitta vaqtda 1 ta rebuild
+        self._cache_rebuild_thread: threading.Thread | None = None
 
         # BaseRepository initsializatsiyasi
         super().__init__(db_path)
 
         # Oxirgi sinxronlash vaqtini yuklash
         self._load_sync_state()
+
+    def trigger_background_rebuild(self) -> None:
+        """
+        Cache rebuild'ni background thread'da boshlash (B.C9).
+
+        upsert/sync_from_server dan keyin chaqirilsa, recognition
+        bloklanmaydi. Rebuild davomida eski cache ishlatiladi.
+        """
+        # Lock try-acquire — agar boshqa rebuild ishlayotgan bo'lsa, skip
+        if not self._cache_rebuild_lock.acquire(blocking=False):
+            return
+        try:
+            def _rebuild():
+                try:
+                    self.get_embedding_matrix()  # cache_dirty=True bo'lganligi uchun rebuild
+                except Exception as e:
+                    self.logger.error("Background cache rebuild xatosi: %s", e)
+                finally:
+                    self._cache_rebuild_lock.release()
+
+            self._cache_rebuild_thread = threading.Thread(
+                target=_rebuild, name="cache-rebuild", daemon=True
+            )
+            self._cache_rebuild_thread.start()
+        except Exception:
+            self._cache_rebuild_lock.release()
+            raise
 
     def _create_tables(self) -> None:
         """Jadvallarni yaratish (BaseRepository abstract metodi)."""
@@ -164,7 +198,7 @@ class LocalDatabase(BaseRepository):
 
     def _save_sync_state(self) -> None:
         """Sinxronlash vaqtini saqlash."""
-        self._last_sync = datetime.now(timezone.utc)
+        self._last_sync = datetime.now(UTC)
         self.update(
             self.TABLE_SYNC,
             {'last_sync': self._last_sync.isoformat()},
@@ -206,12 +240,25 @@ class LocalDatabase(BaseRepository):
     # Embedding keshi (performance)
     # =====================================================
 
-    def _invalidate_cache(self) -> None:
-        """Keshni eskirgan deb belgilash (keyingi murojaatda qayta quriladi)."""
+    def _invalidate_cache(self, background_rebuild: bool = False) -> None:
+        """
+        Keshni eskirgan deb belgilash.
+
+        Args:
+            background_rebuild: True bo'lsa, background thread'da rebuild
+                trigger qilinadi — recognition bloklanmaydi (B.C9).
+                Default False (backward compat); sync_from_server ham
+                bulk update'dan keyin explicit chaqiriladi.
+        """
         with self._cache_lock:
             self._cache_dirty = True
+        if background_rebuild:
+            try:
+                self.trigger_background_rebuild()
+            except Exception:
+                pass  # Background rebuild fail bo'lsa, sync rebuild ishlaydi
 
-    def get_embedding_matrix(self) -> Tuple[List[str], np.ndarray]:
+    def get_embedding_matrix(self) -> tuple[list[str], np.ndarray]:
         """
         Barcha embeddinglarni L2-normalizatsiya qilingan matritsa sifatida olish.
 
@@ -226,52 +273,71 @@ class LocalDatabase(BaseRepository):
                 - (N, 128) L2-normalizatsiya qilingan float32 matritsa
                   (bo'sh bo'lsa shakli (0, 0))
         """
+        # TTL tekshiruvi — cache eskirgan bo'lsa qayta qurish
+        import time as _t
+        if (
+            not self._cache_dirty
+            and self._cache_matrix is not None
+            and _t.time() - self._cache_built_at > self.CACHE_TTL_SEC
+        ):
+            self._cache_dirty = True
+
+        # Tezkor lockless tekshiruv (mavjud cache yashash)
+        # — boshqa threadlarni kutmaymiz read-only holatda.
+        if not self._cache_dirty and self._cache_matrix is not None:
+            return self._cache_ids, self._cache_matrix
+
+        # Cache dirty — rebuild kerak. Lock ostida ikkilamchi tekshiruv.
         with self._cache_lock:
+            # Double-checked: boshqa thread bizdan oldin yangiladi
             if not self._cache_dirty and self._cache_matrix is not None:
                 return self._cache_ids, self._cache_matrix
 
             rows = self.fetch_all("SELECT person_id, embedding FROM persons")
 
-            ids: List[str] = []
-            vectors: List[np.ndarray] = []
-            for row in rows:
-                try:
-                    vec = self._decrypt_embedding(row['embedding'])
-                    ids.append(row['person_id'])
-                    vectors.append(vec)
-                except Exception as e:
-                    self.logger.error(
-                        f"Vektor dekodlashda xato ({row['person_id']}): {e}"
-                    )
-
-            if vectors:
-                matrix = np.vstack(vectors).astype(np.float32)
-                # Qatorlarni L2-normalizatsiya qilish (bir marta).
-                # Shundan keyin kosinus o'xshashlik = oddiy skalyar ko'paytma.
-                norms = np.linalg.norm(matrix, axis=1, keepdims=True)
-                norms[norms < 1e-10] = 1.0
-                matrix = matrix / norms
-            else:
-                matrix = np.empty((0, 0), dtype=np.float32)
-
-            # Memory cap tekshiruvi — kuchsiz HW da OOM oldini olish.
-            # Cache hajmi limit dan oshsa, keshlash o'chiriladi
-            # (har murojaat dekript qiladi, lekin RAM xavfsiz).
-            if matrix.nbytes > self.MAX_CACHE_BYTES:
-                self.logger.warning(
-                    f"Vektor cache {matrix.nbytes / 1024 / 1024:.1f} MB "
-                    f"(limit {self.MAX_CACHE_BYTES / 1024 / 1024:.1f} MB) — "
-                    f"keshlash o'chirilmoqda, dekript on-demand"
+        # Dekrip va matritsa qurish — LOCK SIZ (uzoq operatsiya)
+        # Boshqa threadlar lock siz read qiladi (eski cache yoki dirty)
+        ids: list[str] = []
+        vectors: list[np.ndarray] = []
+        for row in rows:
+            try:
+                vec = self._decrypt_embedding(row['embedding'])
+                ids.append(row['person_id'])
+                vectors.append(vec)
+            except Exception as e:
+                self.logger.error(
+                    f"Vektor dekodlashda xato ({row['person_id']}): {e}"
                 )
+
+        if vectors:
+            matrix = np.vstack(vectors).astype(np.float32)
+            # Qatorlarni L2-normalizatsiya qilish (bir marta).
+            # Shundan keyin kosinus o'xshashlik = oddiy skalyar ko'paytma.
+            norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+            norms[norms < 1e-10] = 1.0
+            matrix = matrix / norms
+        else:
+            matrix = np.empty((0, 0), dtype=np.float32)
+
+        # Memory cap tekshiruvi — kuchsiz HW da OOM oldini olish.
+        if matrix.nbytes > self.MAX_CACHE_BYTES:
+            self.logger.warning(
+                f"Vektor cache {matrix.nbytes / 1024 / 1024:.1f} MB "
+                f"(limit {self.MAX_CACHE_BYTES / 1024 / 1024:.1f} MB) — "
+                f"keshlash o'chirilmoqda, dekript on-demand"
+            )
+            with self._cache_lock:
                 self._cache_ids = []
                 self._cache_matrix = None
                 self._cache_dirty = True
-                return ids, matrix
+            return ids, matrix
 
+        # Yangi cache ni atomically o'rnatish
+        with self._cache_lock:
             self._cache_ids = ids
             self._cache_matrix = matrix
             self._cache_dirty = False
-
+            self._cache_built_at = _t.time()
             return self._cache_ids, self._cache_matrix
 
     # =====================================================
@@ -290,7 +356,7 @@ class LocalDatabase(BaseRepository):
             bool: Muvaffaqiyatli saqlandi
         """
         encrypted = self._encrypt_embedding(embedding)
-        updated_at = datetime.now(timezone.utc).isoformat()
+        updated_at = datetime.now(UTC).isoformat()
 
         result = self.execute(
             """
@@ -324,7 +390,7 @@ class LocalDatabase(BaseRepository):
             self._invalidate_cache()
         return deleted
 
-    def get_embedding(self, person_id: str) -> Optional[np.ndarray]:
+    def get_embedding(self, person_id: str) -> np.ndarray | None:
         """
         Shaxs vektorini olish.
 
@@ -344,7 +410,7 @@ class LocalDatabase(BaseRepository):
 
         return self._decrypt_embedding(row['embedding'])
 
-    def get_all_embeddings(self) -> List[Tuple[str, np.ndarray]]:
+    def get_all_embeddings(self) -> list[tuple[str, np.ndarray]]:
         """
         Barcha vektorlarni olish.
 
@@ -364,7 +430,7 @@ class LocalDatabase(BaseRepository):
 
         return result
 
-    def get_person(self, person_id: str) -> Optional[PersonVector]:
+    def get_person(self, person_id: str) -> PersonVector | None:
         """
         Shaxs ma'lumotlarini olish.
 
@@ -448,8 +514,14 @@ class LocalDatabase(BaseRepository):
             # Sinxronlash vaqtini saqlash
             self._save_sync_state()
 
+            # B.C9: bulk update'dan keyin background cache rebuild
+            # — recognition bloklanmaydi, eski cache bilan davom etadi
+            if updated > 0 or deleted > 0:
+                self._invalidate_cache(background_rebuild=True)
+
             self.logger.info(
-                f"Sinxronlash tugadi: {updated} yangilandi, {deleted} o'chirildi"
+                "Sinxronlash tugadi: %d yangilandi, %d o'chirildi",
+                updated, deleted
             )
             return True
 
@@ -469,7 +541,7 @@ class LocalDatabase(BaseRepository):
         if self._last_sync is None:
             return True
 
-        elapsed = (datetime.now(timezone.utc) - self._last_sync).total_seconds()
+        elapsed = (datetime.now(UTC) - self._last_sync).total_seconds()
         return elapsed >= self.SYNC_INTERVAL
 
     # =====================================================
@@ -477,7 +549,7 @@ class LocalDatabase(BaseRepository):
     # =====================================================
 
     @property
-    def last_sync(self) -> Optional[datetime]:
+    def last_sync(self) -> datetime | None:
         """Oxirgi sinxronlash vaqti."""
         return self._last_sync
 

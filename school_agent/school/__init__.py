@@ -5,14 +5,14 @@ Sinfxona -> Kamera / O'quvchi ierarxik ma'lumot modeli.
 """
 
 from school.school_repository import (
-    SchoolRepository,
-    Classroom,
-    Camera,
-    Student,
-    Mahalla,
-    Teacher,
-    Lesson,
     WEEKDAYS,
+    Camera,
+    Classroom,
+    Lesson,
+    Mahalla,
+    SchoolRepository,
+    Student,
+    Teacher,
 )
 
 __all__ = [

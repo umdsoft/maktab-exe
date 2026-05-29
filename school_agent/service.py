@@ -25,18 +25,16 @@ Version: 1.0.0
 """
 
 import sys
-import time
 import threading
-from typing import Optional
+import time
 
-import win32serviceutil
-import win32service
-import win32event
 import servicemanager
+import win32event
+import win32service
+import win32serviceutil
 
 from main import SchoolAgent
-from utils.logger import setup_logger, get_logger
-
+from utils.logger import get_logger, setup_logger
 
 # Xizmat konstantalari
 SERVICE_NAME = "SchoolMonitoringAgent"
@@ -79,8 +77,8 @@ class SchoolAgentService(win32serviceutil.ServiceFramework):
         """
         win32serviceutil.ServiceFramework.__init__(self, args)
         self.stop_event = win32event.CreateEvent(None, 0, 0, None)
-        self.agent: Optional[SchoolAgent] = None
-        self.watchdog_thread: Optional[threading.Thread] = None
+        self.agent: SchoolAgent | None = None
+        self.watchdog_thread: threading.Thread | None = None
         self.last_heartbeat = time.time()
         self.is_running = False
 
@@ -195,8 +193,8 @@ def configure_recovery() -> None:
     - 2-xato: 60 sekunddan keyin restart
     - 3-xato: 60 sekunddan keyin restart
     """
-    import subprocess
     import os
+    import subprocess
 
     # Argumentlar ro'yxati — shell=True YO'Q, injection mumkin emas.
     # `sc.exe` to'liq yo'l bilan — PATH hijacking himoyasi.

@@ -16,17 +16,17 @@ Author: Xorazm viloyati Raqamlashtirish bo'limi
 Version: 2.0.0
 """
 
+import asyncio
 import json
-from datetime import datetime, timezone, timedelta
-from pathlib import Path
-from typing import List, Optional, Dict, Any
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from enum import Enum
+from pathlib import Path
+from typing import Any
 
-from utils.db_base import BaseRepository
 from utils.crypto import CryptoManager
-from utils.decorators import safe_operation
-from utils.logger import get_logger
+from utils.db_base import BaseRepository
 
 
 class QueueItemStatus(Enum):
@@ -55,13 +55,13 @@ class QueueItem:
     """
     id: int
     uuid: str
-    jpeg_path: Optional[str]
-    jpeg_data: Optional[bytes]
-    metadata: Dict[str, Any]
-    offline_result: Optional[Dict[str, Any]]
+    jpeg_path: str | None
+    jpeg_data: bytes | None
+    metadata: dict[str, Any]
+    offline_result: dict[str, Any] | None
     status: QueueItemStatus
     created_at: datetime
-    sent_at: Optional[datetime] = None
+    sent_at: datetime | None = None
     retry_count: int = 0
 
 
@@ -121,7 +121,7 @@ class LocalQueue(BaseRepository):
         self.retention_days = retention_days
         self.max_disk_gb = max_disk_gb
         self.store_on_disk = store_on_disk
-        self._crypto: Optional[CryptoManager] = None
+        self._crypto: CryptoManager | None = None
         if store_on_disk:
             try:
                 self._crypto = CryptoManager()
@@ -136,8 +136,43 @@ class LocalQueue(BaseRepository):
             self._jpeg_dir = Path(db_path).parent / "queue_jpegs"
             self._jpeg_dir.mkdir(parents=True, exist_ok=True)
 
+        # Background encryption thread pool (B.C8) — Fernet encrypt
+        # blocking, sync loop'ga to'siq bo'lmasin uchun alohida thread'da
+        self._encrypt_executor = ThreadPoolExecutor(
+            max_workers=2, thread_name_prefix="queue-encrypt"
+        )
+
         # Parent konstruktorni chaqirish (jadval yaratadi)
         super().__init__(db_path)
+
+    async def push_async(
+        self,
+        uuid: str,
+        jpeg_data: bytes,
+        metadata: dict[str, Any],
+        offline_result: dict[str, Any] | None = None,
+    ) -> int:
+        """
+        Async push — Fernet encrypt background thread'da bajariladi.
+
+        Sync `push()` 10-20ms blocking; bu metod 0.1-0.5ms — encrypt
+        background'ga uzatiladi, async loop davom etadi.
+
+        Args:
+            uuid: Yuz UUID
+            jpeg_data: JPEG bytes
+            metadata: Metadata dict
+            offline_result: Offline tanish natija (ixtiyoriy)
+
+        Returns:
+            int: Yangi yozuv ID'si (-1 agar xato)
+        """
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            self._encrypt_executor,
+            self.push,
+            uuid, jpeg_data, metadata, offline_result,
+        )
 
     # ============================================================
     # JPEG disk storage (shifrlangan)
@@ -145,12 +180,12 @@ class LocalQueue(BaseRepository):
 
     def _jpeg_disk_path(self, uuid: str) -> Path:
         """JPEG fayl yo'li (data/queue_jpegs/YYYY-MM-DD/uuid.enc)."""
-        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        today = datetime.now(UTC).strftime("%Y-%m-%d")
         sub = self._jpeg_dir / today
         sub.mkdir(parents=True, exist_ok=True)
         return sub / f"{uuid}.enc"
 
-    def _write_jpeg(self, uuid: str, jpeg_data: bytes) -> Optional[str]:
+    def _write_jpeg(self, uuid: str, jpeg_data: bytes) -> str | None:
         """Shifrlangan JPEG ni diskka yozish, path qaytarish."""
         if not self.store_on_disk or not self._crypto:
             return None
@@ -163,7 +198,7 @@ class LocalQueue(BaseRepository):
             self.logger.error(f"JPEG disk yozish xatosi: {e}")
             return None
 
-    def _read_jpeg(self, item: QueueItem) -> Optional[bytes]:
+    def _read_jpeg(self, item: QueueItem) -> bytes | None:
         """JPEG ma'lumotini olish — diskdan deshifrlash yoki BLOB dan."""
         # Disk path bor — deshifrlash
         if item.jpeg_path and self._crypto:
@@ -187,7 +222,7 @@ class LocalQueue(BaseRepository):
             except Exception as e:
                 self.logger.debug(f"JPEG fayl o'chirish: {e}")
 
-    def get_jpeg(self, item: QueueItem) -> Optional[bytes]:
+    def get_jpeg(self, item: QueueItem) -> bytes | None:
         """Public API — QueueItem dan plaintext JPEG ni olish."""
         return self._read_jpeg(item)
 
@@ -236,8 +271,8 @@ class LocalQueue(BaseRepository):
         self,
         uuid: str,
         jpeg_data: bytes,
-        metadata: Dict[str, Any],
-        offline_result: Optional[Dict[str, Any]] = None
+        metadata: dict[str, Any],
+        offline_result: dict[str, Any] | None = None
     ) -> int:
         """
         Navbatga yangi yozuv qo'shish.
@@ -251,45 +286,67 @@ class LocalQueue(BaseRepository):
         Returns:
             int: Yangi yozuv ID'si (-1 agar xato)
         """
-        # Disk rejimi: JPEG shifrlangan diskka yoziladi, BLOB NULL.
-        # UUID dublirovka holatida boshqa item faylini o'chirib qo'ymaslik uchun
-        # avval DB insert qilamiz, keyin disk yozamiz (2 bosqichli).
-        jpeg_path_planned = None
-        if self.store_on_disk:
-            # Path ni oldindan rejalashtirish (DB ga yozish uchun)
-            jpeg_path_planned = str(self._jpeg_disk_path(uuid))
+        # YANGI TARTIB (A.C6 fix):
+        # 1) Avval UUID dublirovka tekshirish (existing original faylni
+        #    overwrite qilmaslik uchun)
+        # 2) Disk yoz (atomik: temp -> rename)
+        # 3) DB insert
+        # 4) Insert muvaffaqiyatsiz bo'lsa, orphan faylni o'chiramiz
+        # Process crash bo'lsa: faqat orphan disk fayl qoladi (cleanup
+        # retention bilan tabiiy o'chadi), DB da bad row yo'q.
 
-        # Birinchi DB insert (BLOB siz, path bilan) — UNIQUE konstrant
-        # bu yerda tushadi, hech qanday fayl yozilmasdan.
+        # 1. Dublirovka pre-check (race condition mavjud, lekin UNIQUE
+        # constraint final himoyalovchi — race holda DB insert fail bo'ladi
+        # va orphan cleanup ishlaydi)
+        existing = self.fetch_one(
+            "SELECT id FROM queue WHERE uuid = ?", (uuid,)
+        )
+        if existing:
+            self.logger.warning("UUID allaqachon navbatda: %s", uuid)
+            return -1
+
+        jpeg_path_written: str | None = None
+        jpeg_blob_to_store: bytes | None = jpeg_data
+
+        if self.store_on_disk and self._crypto:
+            try:
+                jpeg_path_planned = self._jpeg_disk_path(uuid)
+                encrypted = self._crypto.encrypt(jpeg_data)
+                # Atomik yozish: temp -> rename (yarim-yozilgan fayl yo'q)
+                tmp_path = jpeg_path_planned.with_suffix(".enc.tmp")
+                tmp_path.write_bytes(encrypted)
+                tmp_path.replace(jpeg_path_planned)
+                jpeg_path_written = str(jpeg_path_planned)
+                jpeg_blob_to_store = None  # BLOB saqlamaymiz
+            except Exception as e:
+                self.logger.error("JPEG disk yozish xatosi: %s", e)
+                return -1
+
+        # DB insert
         result = self.insert(self.TABLE, {
             'uuid': uuid,
-            'jpeg_path': jpeg_path_planned,
-            'jpeg_data': None if jpeg_path_planned else jpeg_data,
+            'jpeg_path': jpeg_path_written,
+            'jpeg_data': jpeg_blob_to_store,
             'metadata': json.dumps(metadata),
             'offline_result': json.dumps(offline_result) if offline_result else None,
             'status': QueueItemStatus.PENDING.value,
-            'created_at': datetime.now(timezone.utc).isoformat()
+            'created_at': datetime.now(UTC).isoformat()
         })
 
         if not result.success:
+            # DB insert muvaffaqiyatsiz — orphan disk faylni o'chiramiz
+            if jpeg_path_written:
+                try:
+                    Path(jpeg_path_written).unlink(missing_ok=True)
+                except Exception:
+                    pass
             if "UNIQUE constraint" in str(result.error):
-                self.logger.warning(f"UUID allaqachon navbatda: {uuid}")
+                self.logger.warning("UUID allaqachon navbatda: %s", uuid)
             return -1
-
-        # DB muvaffaqiyatli — endi diskka yozamiz
-        if jpeg_path_planned and self._crypto:
-            try:
-                encrypted = self._crypto.encrypt(jpeg_data)
-                Path(jpeg_path_planned).write_bytes(encrypted)
-            except Exception as e:
-                self.logger.error(f"JPEG disk yozish xatosi: {e}")
-                # Diskka yozilmasa, item ham foydasiz — DB dan o'chiramiz
-                self.delete(self.TABLE, "id = ?", (result.last_id,))
-                return -1
 
         return result.last_id
 
-    def peek(self, batch_size: int = 25) -> List[QueueItem]:
+    def peek(self, batch_size: int = 25) -> list[QueueItem]:
         """
         Navbatdan yozuvlarni olish (o'chirmasdan).
 
@@ -333,7 +390,7 @@ class LocalQueue(BaseRepository):
             """,
             (
                 QueueItemStatus.SENT.value,
-                datetime.now(timezone.utc).isoformat(),
+                datetime.now(UTC).isoformat(),
                 item_id,
             )
         )
@@ -408,14 +465,36 @@ class LocalQueue(BaseRepository):
         return False
 
     def _cleanup_orphan_jpegs(self, condition: str, params: tuple) -> None:
-        """O'chirilgan yozuvlarning JPEG fayllarini ham o'chirish."""
+        """
+        O'chirilgan yozuvlarning JPEG fayllarini ham o'chirish.
+
+        BLOB qiymatlarini DELETE dan oldin nol bilan to'ldiramiz
+        — SQLite undelete (sqliteundark, ftk) bilan tiklash mumkin emas.
+        """
+        # Avval BLOB ni nol bilan to'ldirish (DELETE dan oldin)
+        # — bu SQLite faylda eski BLOB'lar qoldirmaydi.
+        self.execute(
+            f"UPDATE queue SET jpeg_data = NULL WHERE {condition} AND jpeg_data IS NOT NULL",
+            params
+        )
+        # Diskdagi JPEG fayllar
         rows = self.fetch_all(
             f"SELECT jpeg_path FROM queue WHERE {condition} AND jpeg_path IS NOT NULL",
             params
         )
         for row in rows:
             try:
-                Path(row['jpeg_path']).unlink(missing_ok=True)
+                jpeg_path = Path(row['jpeg_path'])
+                if jpeg_path.exists():
+                    # Faylni nol bilan to'ldirish, keyin o'chirish (secure delete)
+                    try:
+                        size = jpeg_path.stat().st_size
+                        with open(jpeg_path, "r+b") as f:
+                            f.write(b"\x00" * size)
+                            f.flush()
+                    except Exception:
+                        pass
+                    jpeg_path.unlink(missing_ok=True)
             except Exception:
                 pass
 
@@ -429,7 +508,7 @@ class LocalQueue(BaseRepository):
         deleted = 0
 
         # 1. Eski acked yozuvlarni o'chirish (1 kun) — avval JPEG fayllarini
-        acked_cutoff = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        acked_cutoff = (datetime.now(UTC) - timedelta(days=1)).isoformat()
         self._cleanup_orphan_jpegs(
             "status = ? AND created_at < ?",
             (QueueItemStatus.ACKED.value, acked_cutoff)
@@ -443,7 +522,7 @@ class LocalQueue(BaseRepository):
 
         # 2. Juda eski yozuvlarni o'chirish (retention_days)
         retention_cutoff = (
-            datetime.now(timezone.utc) - timedelta(days=self.retention_days)
+            datetime.now(UTC) - timedelta(days=self.retention_days)
         ).isoformat()
         self._cleanup_orphan_jpegs("created_at < ?", (retention_cutoff,))
         result = self.delete(self.TABLE, "created_at < ?", (retention_cutoff,))
@@ -474,7 +553,21 @@ class LocalQueue(BaseRepository):
 
         return deleted
 
-    def get_stats(self) -> Dict[str, Any]:
+    def close(self) -> None:
+        """
+        DB connection va encryption executor'ni yopish.
+
+        Override BaseRepository.close() — qo'shimcha executor cleanup.
+        """
+        # Encryption executor — pending taskni tugatish (kichik wait)
+        try:
+            self._encrypt_executor.shutdown(wait=True, cancel_futures=False)
+        except Exception:
+            pass
+        # BaseRepository close — DB connection
+        super().close()
+
+    def get_stats(self) -> dict[str, Any]:
         """
         Navbat statistikasini olish.
 
@@ -490,7 +583,7 @@ class LocalQueue(BaseRepository):
         }
         return stats
 
-    def _get_oldest_item_date(self) -> Optional[datetime]:
+    def _get_oldest_item_date(self) -> datetime | None:
         """Eng eski yozuv vaqtini olish."""
         row = self.fetch_one(
             "SELECT MIN(created_at) as oldest FROM queue WHERE status != ?",

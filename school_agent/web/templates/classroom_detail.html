@@ -69,15 +69,15 @@
         </div>
         <div class="grid grid-cols-3 gap-3">
             <div class="bg-emerald-50 rounded-xl p-4 text-center">
-                <div class="text-2xl font-bold text-emerald-700">{{ attendance.present }}</div>
+                <div class="text-2xl font-bold text-emerald-700" data-sum-present>{{ attendance.present }}</div>
                 <div class="text-xs text-emerald-600 mt-0.5">Keldi</div>
             </div>
             <div class="bg-red-50 rounded-xl p-4 text-center">
-                <div class="text-2xl font-bold text-red-700">{{ attendance.absent }}</div>
+                <div class="text-2xl font-bold text-red-700" data-sum-absent>{{ attendance.absent }}</div>
                 <div class="text-xs text-red-600 mt-0.5">Kelmadi</div>
             </div>
             <div class="bg-slate-100 rounded-xl p-4 text-center">
-                <div class="text-2xl font-bold text-slate-600">{{ attendance.unmarked }}</div>
+                <div class="text-2xl font-bold text-slate-600" data-sum-unmarked>{{ attendance.unmarked }}</div>
                 <div class="text-xs text-slate-500 mt-0.5">Belgilanmagan</div>
             </div>
         </div>
@@ -177,6 +177,8 @@
         <tbody class="divide-y divide-slate-100">
             {% for s in students %}
             <tr class="hover:bg-brand-50/40 transition cursor-pointer"
+                data-sid="{{ s.id }}"
+                data-att-cur="{{ s.attendance }}"
                 onclick="location.href='{{ url_for('student_detail', sid=s.id) }}'">
                 <td class="px-6 py-4 text-slate-400">{{ loop.index }}</td>
 
@@ -200,7 +202,8 @@
                     </div>
                 </td>
 
-                <td class="px-6 py-4 text-center">
+                <td class="px-6 py-4 text-center" data-att-cell>
+                    <div data-att-badge>
                     {% if s.attendance == 'present' %}
                     <span class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-sm font-medium bg-emerald-100 text-emerald-700">
                         <i data-lucide="check" class="w-4 h-4"></i> Keldi
@@ -214,6 +217,8 @@
                         <i data-lucide="minus" class="w-4 h-4"></i> Belgilanmagan
                     </span>
                     {% endif %}
+                    </div>
+                    <div data-att-times class="mt-1 text-[11px] text-slate-400 font-mono h-3"></div>
                 </td>
             </tr>
             {% endfor %}
@@ -233,6 +238,13 @@
 {% endblock %}
 
 {% block scripts %}
+<style>
+@keyframes attFlash {
+    0%   { background-color: rgba(16, 185, 129, 0.25); }
+    100% { background-color: transparent; }
+}
+.att-flash { animation: attFlash 1.5s ease-out; }
+</style>
 <script>
 const ROOM_ID = {{ room.id }};
 const MAHALLAS = {{ mahallas | map(attribute='name') | list | tojson }};
@@ -241,6 +253,86 @@ const MAHALLAS = {{ mahallas | map(attribute='name') | list | tojson }};
 function goDate(d) {
     if (d) location.href = '?date=' + d;
 }
+
+// ===================================================================
+// JONLI DAVOMAT (keldi-ketdi) — yuz tanilganda sahifani yangilamasdan
+// har 3s /api/.../attendance/live dan o'qib DOM'ni yangilaydi.
+// ===================================================================
+const ATT_DATE = "{{ selected_date }}";
+const IS_TODAY = {{ 'true' if selected_date == today else 'false' }};
+
+function _fmtTime(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function _badgeHtml(status) {
+    if (status === 'present') {
+        return '<span class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-sm font-medium bg-emerald-100 text-emerald-700">'
+             + '<i data-lucide="check" class="w-4 h-4"></i> Keldi</span>';
+    }
+    if (status === 'absent') {
+        return '<span class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-sm font-medium bg-red-100 text-red-700">'
+             + '<i data-lucide="x" class="w-4 h-4"></i> Kelmadi</span>';
+    }
+    return '<span class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-sm font-medium bg-slate-100 text-slate-400">'
+         + '<i data-lucide="minus" class="w-4 h-4"></i> Belgilanmagan</span>';
+}
+
+function _timesText(arrived, left) {
+    const a = _fmtTime(arrived);
+    if (!a) return '';
+    const l = _fmtTime(left);
+    return (l && l !== a) ? ('Keldi ' + a + ' · Ketdi ' + l) : ('Keldi ' + a);
+}
+
+async function refreshAttendance() {
+    try {
+        const r = await fetch(
+            '/api/classrooms/' + ROOM_ID + '/attendance/live?date=' + ATT_DATE
+        );
+        if (!r.ok) return;
+        const res = await r.json();
+        if (!res.success || !res.data) return;
+        let iconsNeeded = false;
+        (res.data.students || []).forEach(st => {
+            const row = document.querySelector('tr[data-sid="' + st.id + '"]');
+            if (!row) return;
+            const prev = row.getAttribute('data-att-cur') || '';
+            if (prev !== st.status) {
+                const badge = row.querySelector('[data-att-badge]');
+                if (badge) badge.innerHTML = _badgeHtml(st.status);
+                row.setAttribute('data-att-cur', st.status);
+                iconsNeeded = true;
+                if (st.status === 'present') {
+                    row.classList.add('att-flash');
+                    setTimeout(() => row.classList.remove('att-flash'), 1500);
+                }
+            }
+            const tbox = row.querySelector('[data-att-times]');
+            if (tbox) {
+                const txt = _timesText(st.arrived_at, st.left_at);
+                if (tbox.textContent !== txt) tbox.textContent = txt;
+            }
+        });
+        const sum = res.data.summary || {};
+        const setNum = (sel, v) => {
+            const el = document.querySelector(sel);
+            if (el && v != null) el.textContent = v;
+        };
+        setNum('[data-sum-present]', sum.present);
+        setNum('[data-sum-absent]', sum.absent);
+        setNum('[data-sum-unmarked]', sum.unmarked);
+        if (iconsNeeded && window.lucide) lucide.createIcons();
+    } catch (e) { /* tarmoq xatosi — keyingi tick'da qayta urinadi */ }
+}
+
+// Yuklanishda bir marta (vaqtlarni lokal formatda to'ldirish),
+// keyin faqat bugungi kun bo'lsa har 3s jonli yangilash.
+refreshAttendance();
+if (IS_TODAY) setInterval(refreshAttendance, 3000);
 
 function mahallaOptions(selected) {
     const opts = [{ value: '', label: '— Mahalla tanlanmagan —' }];

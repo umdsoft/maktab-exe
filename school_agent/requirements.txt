@@ -134,6 +134,15 @@ coverage>=7.4.4
 # Ruff - tez linter va formatter
 ruff>=0.4.4
 
+# ------------------------------------------------------------
+# IXTIYORIY OPTIMIZATSIYA (D1 — JPEG encode 2-3× tezroq)
+# ------------------------------------------------------------
+# PyTurboJPEG — libjpeg-turbo Python wrapper
+# Native DLL Windows'da alohida o'rnatish: libjpeg-turbo64-X.Y.Z.exe
+# (https://sourceforge.net/projects/libjpeg-turbo/)
+# Bo'lmasa graceful fallback: OpenCV cv2.imencode
+PyTurboJPEG>=1.7.0
+
 # black==24.3.0
 # isort==5.13.2
 # flake8==7.0.0

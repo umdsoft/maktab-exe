@@ -28,26 +28,64 @@ Author: Xorazm viloyati Raqamlashtirish bo'limi
 Version: 1.0.0
 """
 
-from pathlib import Path
-from functools import wraps
-from typing import Optional
-
+import sys
 import time
-from datetime import datetime, date
+from datetime import date, datetime
+from functools import wraps
+from pathlib import Path
 
 from flask import (
-    Flask, render_template, request, jsonify, redirect, url_for,
-    abort, Response, send_file
+    Flask,
+    Response,
+    abort,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    url_for,
 )
 
-from school.school_repository import SchoolRepository, WEEKDAYS
-from utils.logger import get_logger
-from web.security import install_security
-from web.photo_storage import get_photo_storage
-from core.metrics import get_metrics
 from core.frame_bus import get_frame_bus
+from core.metrics import get_metrics
+from school.school_repository import WEEKDAYS, SchoolRepository
+from utils.audit_log import Events, audit
+from utils.logger import get_logger
+from web.photo_storage import get_photo_storage
+from web.security import install_security
+
+
+def _audit_actor() -> str:
+    """Audit log uchun actor (IP) — helper."""
+    return request.remote_addr or "unknown"
+
+
+def _agent_version() -> str:
+    """
+    Agent versiyasini YAGONA manbadan (__init__.py: __version__) o'qish.
+
+    Package rejim va script rejim (parent path yo'q) — ikkalasi ham.
+    Hardcoded "2.1.0" o'rniga (versiya drift oldini olish).
+    """
+    try:
+        from school_agent import __version__
+        return __version__
+    except Exception:
+        pass
+    try:
+        import re as _re
+        init_txt = (Path(__file__).parent.parent / "__init__.py").read_text(
+            encoding="utf-8"
+        )
+        m = _re.search(r'__version__\s*=\s*["\']([^"\']+)["\']', init_txt)
+        return m.group(1) if m else "unknown"
+    except Exception:
+        return "unknown"
+
 
 logger = get_logger(__name__)
+
+# Modul yuklanganda bir marta hisoblanadi (yagona manba)
+AGENT_VERSION = _agent_version()
 
 # Default baza yo'li (loyiha data papkasi)
 _DATA_DIR = Path(__file__).parent.parent / "data"
@@ -109,28 +147,55 @@ def _mjpeg_generator(rtsp: str):
         bytes: multipart JPEG kadr bo'laklari
     """
     import cv2  # lazy import - testlar uchun og'ir bo'lmasin
+
     from core.frame_bus import get_frame_bus
 
     encode_params = [cv2.IMWRITE_JPEG_QUALITY, _STREAM_JPEG_QUALITY]
     frame_interval = 1.0 / _STREAM_FPS
 
     # Avval shared frame bus dan o'qishga urinish (agent ishlayotgan bo'lsa)
+    # Q2: get_latest_jpeg — encode bir marta, N viewer bir xil cache'lashtirilgan
+    # JPEG'ni oladi (oldin: har viewer alohida encode → 600ms/sec @5 viewer)
     bus = get_frame_bus()
     if bus.get_latest(rtsp) is not None:
-        logger.debug(f"MJPEG: frame_bus rejimi ({rtsp[:30]}...)")
+        logger.debug("MJPEG: frame_bus rejimi (%s...)", rtsp[:30])
         try:
-            for frame in bus.subscribe(rtsp, max_duration=_STREAM_MAX_SECONDS):
-                ok, buf = cv2.imencode(".jpg", frame, encode_params)
-                if not ok:
+            last_yielded_version = -1
+            start = time.time()
+            while time.time() - start < _STREAM_MAX_SECONDS:
+                # FrameBus internal version'ga qarab, yangi kadrni kutamiz
+                chan = bus._get_or_create_channel(rtsp)
+                _frame, _ts, version = chan.get_latest()
+                if version == last_yielded_version or _frame is None:
+                    # Yangi kadr yo'q — kichik kutish
+                    time.sleep(min(frame_interval, 0.1))
+                    continue
+                # D3 — Adaptive JPEG quality under load
+                # Agent in_flight tasklar ko'p bo'lsa, quality pasaytirish
+                # (CPU + tarmoq tejash)
+                quality = _STREAM_JPEG_QUALITY
+                try:
+                    agent_stats = get_metrics().get_all().get("agent", {})
+                    in_flight = agent_stats.get("in_flight", 0)
+                    max_in = agent_stats.get("max_inflight", 50)
+                    if max_in and in_flight > max_in * 0.7:
+                        quality = max(40, _STREAM_JPEG_QUALITY - 20)  # 70→50
+                except Exception:
+                    pass
+                # Cached JPEG ol (N subscriber bir xil cache'dan)
+                jpeg = bus.get_latest_jpeg(rtsp, quality=quality)
+                if jpeg is None:
+                    time.sleep(frame_interval)
                     continue
                 yield (
                     b"--frame\r\n"
                     b"Content-Type: image/jpeg\r\n\r\n"
-                    + buf.tobytes() + b"\r\n"
+                    + jpeg + b"\r\n"
                 )
+                last_yielded_version = version
                 time.sleep(frame_interval)
         except (GeneratorExit, Exception) as e:  # noqa: B014
-            logger.debug(f"frame_bus MJPEG tugadi: {e}")
+            logger.debug("frame_bus MJPEG tugadi: %s", e)
         return
 
     # Fallback: agent ishlamayapti — direct RTSP (legacy)
@@ -190,8 +255,8 @@ def _try_generate_vector(image_path: Path, person_id: str) -> bool:
             return False
 
         from detection.face_detector import FaceDetector
-        from recognition.offline_sface import OfflineSFace
         from recognition.local_db import LocalDatabase
+        from recognition.offline_sface import OfflineSFace
 
         # Transparent decrypt — shifrlangan yoki plaintext rasm
         img = get_photo_storage().decode_cv2(image_path)
@@ -240,6 +305,18 @@ def create_app(db_path: str = _DEFAULT_DB, enable_security: bool = True) -> Flas
     repo = SchoolRepository(db_path)
     app.config["REPO"] = repo
 
+    # ConsentManager (S2.W6) — biometrik ma'lumotlar uchun rozilik
+    # Bir DB faylda saqlanadi (data/consents.db)
+    consent_db = str(Path(db_path).parent / "consents.db")
+    from school.consent_manager import ConsentManager
+    consent_mgr = ConsentManager(consent_db)
+    app.config["CONSENT"] = consent_mgr
+
+    # BackupManager (S2.W7) — disaster recovery
+    from utils.backup_manager import BackupManager
+    backup_mgr = BackupManager(Path(db_path).parent)
+    app.config["BACKUP"] = backup_mgr
+
     # Rasm papkasi - baza yonida (testlar izolyatsiyasi uchun)
     # `.resolve()` symlink/`..` himoyasi — _safe_photo_path() shuni asos qiladi
     photo_dir = (Path(db_path).parent / "photos").resolve()
@@ -259,7 +336,7 @@ def create_app(db_path: str = _DEFAULT_DB, enable_security: bool = True) -> Flas
     metrics = get_metrics()
     metrics.register_provider("frame_bus", lambda: get_frame_bus().get_all_stats())
 
-    def _safe_photo_path(filename: str) -> Optional[Path]:
+    def _safe_photo_path(filename: str) -> Path | None:
         """
         Xavfsiz photo path yaratish.
 
@@ -426,10 +503,24 @@ def create_app(db_path: str = _DEFAULT_DB, enable_security: bool = True) -> Flas
     @app.put("/api/settings")
     @_require_json_fields("school_name", "school_code")
     def api_save_settings():
+        from utils.audit_log import audit, Events
         b = request.get_json()
+        # D.C24: o'zgargan maydonlarni eski qiymat bilan audit qilish
+        old_settings = repo.get_settings()
         ok = repo.save_settings(b)
         if not ok:
             return _json_err("Sozlamalar saqlanmadi", 500)
+        # Har bir o'zgarish alohida audit event
+        for key, new_val in b.items():
+            old_val = old_settings.get(key, "")
+            if str(old_val) != str(new_val):
+                audit(
+                    Events.SETTINGS_UPDATE,
+                    actor=request.remote_addr or "unknown",
+                    field=key,
+                    old_value=str(old_val)[:80],
+                    new_value=str(new_val)[:80],
+                )
         logger.info("Maktab sozlamalari yangilandi")
         return _json_ok()
 
@@ -485,7 +576,9 @@ def create_app(db_path: str = _DEFAULT_DB, enable_security: bool = True) -> Flas
         )
         if cid < 0:
             return _json_err("Sinfxona qo'shilmadi", 500)
-        logger.info(f"Sinfxona qo'shildi: {b['name']} (id={cid})")
+        logger.info("Sinfxona qo'shildi: %s (id=%d)", b["name"], cid)
+        audit(Events.CLASSROOM_CREATE, actor=_audit_actor(),
+              classroom_id=cid, name=b["name"])
         return _json_ok({"id": cid})
 
     @app.put("/api/classrooms/<int:cid>")
@@ -501,6 +594,8 @@ def create_app(db_path: str = _DEFAULT_DB, enable_security: bool = True) -> Flas
     @app.delete("/api/classrooms/<int:cid>")
     def api_delete_classroom(cid: int):
         ok = repo.delete_classroom(cid)
+        if ok:
+            audit(Events.CLASSROOM_DELETE, actor=_audit_actor(), classroom_id=cid)
         return _json_ok() if ok else _json_err("Topilmadi", 404)
 
     # =================================================
@@ -577,6 +672,8 @@ def create_app(db_path: str = _DEFAULT_DB, enable_security: bool = True) -> Flas
         camera_id = repo.add_camera(cid, b["name"], b["rtsp"])
         if camera_id < 0:
             return _json_err("Kamera qo'shilmadi", 500)
+        audit(Events.CAMERA_CREATE, actor=_audit_actor(),
+              camera_id=camera_id, classroom_id=cid, name=b["name"])
         return _json_ok({"id": camera_id})
 
     @app.put("/api/cameras/<int:camera_id>")
@@ -589,6 +686,8 @@ def create_app(db_path: str = _DEFAULT_DB, enable_security: bool = True) -> Flas
     @app.delete("/api/cameras/<int:camera_id>")
     def api_delete_camera(camera_id: int):
         ok = repo.delete_camera(camera_id)
+        if ok:
+            audit(Events.CAMERA_DELETE, actor=_audit_actor(), camera_id=camera_id)
         return _json_ok() if ok else _json_err("Topilmadi", 404)
 
     @app.get("/api/cameras/<int:camera_id>/stream")
@@ -623,6 +722,9 @@ def create_app(db_path: str = _DEFAULT_DB, enable_security: bool = True) -> Flas
         if sid < 0:
             return _json_err("O'quvchi qo'shilmadi", 500)
         student = repo.get_student(sid)
+        audit(Events.STUDENT_CREATE, actor=_audit_actor(),
+              student_id=sid, classroom_id=cid,
+              student_code=student.student_code if student else "")
         return _json_ok({
             "id": sid,
             "student_code": student.student_code if student else "",
@@ -637,12 +739,38 @@ def create_app(db_path: str = _DEFAULT_DB, enable_security: bool = True) -> Flas
             b.get("phone", ""), b.get("mahalla", ""),
             b.get("gender", ""), b.get("birth_date", ""),
         )
+        if ok:
+            audit(Events.STUDENT_UPDATE, actor=_audit_actor(),
+                  student_id=sid, student_code=b["student_code"])
         return _json_ok() if ok else _json_err("Topilmadi", 404)
 
     @app.delete("/api/students/<int:sid>")
     def api_delete_student(sid: int):
         ok = repo.delete_student(sid)
+        if ok:
+            audit(Events.STUDENT_DELETE, actor=_audit_actor(), student_id=sid)
         return _json_ok() if ok else _json_err("Topilmadi", 404)
+
+    @app.delete("/api/students/<int:sid>/erase")
+    def api_erase_student(sid: int):
+        """
+        Right-to-erasure (E.C25) — o'quvchining barcha biometrik
+        ma'lumotlarini o'chirish (GDPR-like).
+
+        O'chiriladi: DB row, davomat, photo fayl, lokal vektor.
+        Audit log'ga forensic proof yoziladi.
+
+        Body: {"reason": "Ota-ona so'rovi 2026-05-28"}
+        """
+        body = request.get_json(silent=True) or {}
+        reason = body.get("reason", "")
+        result = repo.erase_student_data(sid, reason=reason)
+        if result.get("success"):
+            return _json_ok(result)
+        return _json_err(
+            result.get("error", "Erasure muvaffaqiyatsiz"),
+            404 if "not found" in str(result.get("error", "")).lower() else 500
+        )
 
     @app.put("/api/students/<int:sid>/attendance")
     @_require_json_fields("status")
@@ -650,6 +778,23 @@ def create_app(db_path: str = _DEFAULT_DB, enable_security: bool = True) -> Flas
         b = request.get_json()
         ok = repo.set_attendance(sid, b["status"], b.get("day"))
         return _json_ok() if ok else _json_err("Noto'g'ri status", 400)
+
+    @app.get("/api/classrooms/<int:cid>/attendance/live")
+    def api_attendance_live(cid: int):
+        """
+        Jonli davomat snapshot (polling) — sahifani yangilamasdan
+        keldi-ketdi. Yuz tanilganda agent school.db'ga yozadi, bu endpoint
+        o'sha o'zgargan holatni qaytaradi (har 3s front-end so'raydi).
+        """
+        if repo.get_classroom(cid) is None:
+            return _json_err("Sinfxona topilmadi", 404)
+        # Sana validatsiyasi (classroom_detail bilan bir xil) — default bugun
+        sel = (request.args.get("date") or "").strip()
+        try:
+            sel = datetime.strptime(sel, "%Y-%m-%d").strftime("%Y-%m-%d")
+        except ValueError:
+            sel = date.today().isoformat()
+        return _json_ok(repo.get_attendance_live(cid, sel))
 
     @app.post("/api/students/<int:sid>/photo")
     def api_upload_photo(sid: int):
@@ -687,7 +832,10 @@ def create_app(db_path: str = _DEFAULT_DB, enable_security: bool = True) -> Flas
         has_vector = _try_generate_vector(photo_path, student.student_code)
         repo.set_student_flags(sid, has_photo=True, has_vector=has_vector)
 
-        logger.info(f"O'quvchi rasmi yuklandi: {student.student_code}")
+        logger.info("O'quvchi rasmi yuklandi: %s", student.student_code)
+        audit(Events.STUDENT_PHOTO_UPLOAD, actor=_audit_actor(),
+              student_id=sid, student_code=student.student_code,
+              has_vector=str(has_vector))
         return _json_ok({"has_vector": has_vector})
 
     @app.get("/api/students/<int:sid>/photo")
@@ -723,7 +871,9 @@ def create_app(db_path: str = _DEFAULT_DB, enable_security: bool = True) -> Flas
         )
         if tid < 0:
             return _json_err("O'qituvchi qo'shilmadi", 500)
-        logger.info(f"O'qituvchi qo'shildi: {b['full_name']} (id={tid})")
+        logger.info("O'qituvchi qo'shildi: %s (id=%d)", b["full_name"], tid)
+        audit(Events.TEACHER_CREATE, actor=_audit_actor(),
+              teacher_id=tid, full_name=b["full_name"])
         return _json_ok({"id": tid})
 
     @app.put("/api/teachers/<int:tid>")
@@ -743,6 +893,8 @@ def create_app(db_path: str = _DEFAULT_DB, enable_security: bool = True) -> Flas
     @app.delete("/api/teachers/<int:tid>")
     def api_delete_teacher(tid: int):
         ok = repo.delete_teacher(tid)
+        if ok:
+            audit(Events.TEACHER_DELETE, actor=_audit_actor(), teacher_id=tid)
         return _json_ok() if ok else _json_err("Topilmadi", 404)
 
     @app.post("/api/teachers/<int:tid>/photo")
@@ -797,6 +949,246 @@ def create_app(db_path: str = _DEFAULT_DB, enable_security: bool = True) -> Flas
     def api_metrics():
         """JSON metrika — observability uchun."""
         return jsonify(get_metrics().get_all())
+
+    # =================================================
+    # CONSENT MANAGEMENT (S2.W6 — GDPR-like compliance)
+    # =================================================
+
+    @app.get("/api/consents")
+    def api_list_consents():
+        """Barcha aktiv roziliklar ro'yxati."""
+        return _json_ok(consent_mgr.list_consents())
+
+    @app.post("/api/consents")
+    @_require_json_fields("scope", "scope_id", "consent_type", "holder")
+    def api_grant_consent():
+        """
+        Rozilik berish.
+
+        Body: {scope, scope_id, consent_type, holder, expires_at?}
+        """
+        b = request.get_json()
+        ok = consent_mgr.grant_consent(
+            scope=b["scope"],
+            scope_id=b["scope_id"],
+            consent_type=b["consent_type"],
+            holder=b["holder"],
+            expires_at=b.get("expires_at"),
+        )
+        if ok:
+            audit("CONSENT_GRANT", actor=_audit_actor(),
+                  scope=b["scope"], scope_id=b["scope_id"],
+                  consent_type=b["consent_type"], holder=b["holder"])
+            return _json_ok()
+        return _json_err("Rozilik saqlanmadi", 500)
+
+    @app.delete("/api/consents/<scope>/<scope_id>/<consent_type>")
+    def api_revoke_consent(scope: str, scope_id: str, consent_type: str):
+        """Rozilikni bekor qilish."""
+        ok = consent_mgr.revoke_consent(scope, scope_id, consent_type)
+        if ok:
+            audit("CONSENT_REVOKE", actor=_audit_actor(),
+                  scope=scope, scope_id=scope_id, consent_type=consent_type)
+            return _json_ok()
+        return _json_err("Topilmadi", 404)
+
+    @app.get("/api/consents/<scope>/<scope_id>/<consent_type>/active")
+    def api_check_consent(scope: str, scope_id: str, consent_type: str):
+        """Rozilik aktiv ekanligini tekshirish."""
+        return _json_ok({
+            "active": consent_mgr.is_consent_active(scope, scope_id, consent_type)
+        })
+
+    # =================================================
+    # BACKUP / RESTORE (S2.W7 — disaster recovery)
+    # =================================================
+
+    @app.post("/api/admin/backup")
+    def api_create_backup():
+        """Backup ZIP yaratish va URL qaytarish (download)."""
+        from datetime import datetime, UTC
+        body = request.get_json(silent=True) or {}
+        school_code = (
+            body.get("school_code")
+            or repo.get_settings().get("school_code", "UNKNOWN")
+        )
+        include_queue = bool(body.get("include_queue", False))
+        ts = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+        backup_dir = Path(db_path).parent / "backups"
+        backup_path = backup_dir / f"backup_{school_code}_{ts}.zip"
+        result = backup_mgr.create_backup(
+            backup_path, school_code, include_queue=include_queue
+        )
+        if result.get("success"):
+            audit("BACKUP_CREATE", actor=_audit_actor(),
+                  file=str(backup_path.name),
+                  files=result.get("file_count", 0),
+                  size_mb=round(result.get("total_bytes", 0) / 1024 / 1024, 1))
+            return _json_ok({
+                "file": str(backup_path.name),
+                "path": str(backup_path),
+                "sha256": result.get("sha256"),
+                "file_count": result.get("file_count"),
+                "total_bytes": result.get("total_bytes"),
+            })
+        return _json_err(result.get("error", "Backup xatosi"), 500)
+
+    # =================================================
+    # KEY ROTATION (S2.W8 — security)
+    # =================================================
+
+    @app.post("/api/admin/reload-config")
+    def api_reload_config():
+        """
+        S2.W10 — Config hot-reload trigger (HTTP).
+
+        Sozlamalar UI'dan config.json o'zgartirilgandan keyin
+        agent'ga restart qilmasdan yangilashni xabar berish.
+        """
+        from config.config_manager import ConfigManager
+        try:
+            cfg = ConfigManager.get_instance()
+            ok = cfg.reload()
+            if ok:
+                audit("CONFIG_RELOAD", actor=_audit_actor())
+                return _json_ok({"message": "Config qayta yuklandi"})
+            return _json_err("Config yuklab bo'lmadi", 500)
+        except Exception as e:
+            return _json_err(f"Reload xatosi: {e}", 500)
+
+    @app.post("/api/admin/migrate-pii")
+    def api_migrate_pii():
+        """
+        B2 — Eski plaintext PII'ni encrypted holatga migrate qilish.
+
+        Query: ?dry_run=1 — faqat hisob (UPDATE yo'q)
+        """
+        dry_run = request.args.get("dry_run", "").lower() in ("1", "true")
+        try:
+            # Lazy import (heavy)
+            sys.path.insert(0, str(Path(__file__).parent.parent))
+            from scripts.migrate_pii import migrate_pii
+            stats = migrate_pii(db_path, dry_run=dry_run)
+            audit("PII_MIGRATION", actor=_audit_actor(),
+                  dry_run=str(dry_run),
+                  students=stats["students_migrated"],
+                  teachers=stats["teachers_migrated"],
+                  errors=len(stats["errors"]))
+            return _json_ok(stats)
+        except Exception as e:
+            return _json_err(f"Migration xatosi: {e}", 500)
+
+    @app.post("/api/admin/rotate-key")
+    def api_rotate_key():
+        """
+        Kalit rotatsiya — yangi DPAPI kalit yaratish, eski kalit
+        keyring'ga ko'chiriladi (MultiFernet decrypt'ni davom ettiradi).
+        """
+        from utils.crypto import CryptoManager
+        crypto = CryptoManager()
+        ok = crypto.rotate_key()
+        if ok:
+            audit("KEY_ROTATE", actor=_audit_actor())
+            logger.info("Admin parol orqali kalit rotatsiya qilindi")
+            return _json_ok({"message": "Kalit muvaffaqiyatli rotatsiya qilindi"})
+        return _json_err("Kalit rotatsiya muvaffaqiyatsiz", 500)
+
+    @app.get("/api/admin/backups")
+    def api_list_backups():
+        """Mavjud backup fayllar ro'yxati."""
+        backup_dir = Path(db_path).parent / "backups"
+        if not backup_dir.exists():
+            return _json_ok([])
+        items = []
+        for f in sorted(backup_dir.glob("backup_*.zip"), reverse=True):
+            stat = f.stat()
+            items.append({
+                "file": f.name,
+                "size_bytes": stat.st_size,
+                "created_at": stat.st_mtime,
+            })
+        return _json_ok(items)
+
+    @app.post("/api/admin/restore")
+    def api_restore_backup():
+        """
+        A2 — Backup'dan tiklash (UI/CLI orqali).
+
+        Body:
+            {"file": "backup_XOR-042_20260528_123000.zip",
+             "verify_hash": "abc123..."} (ixtiyoriy)
+
+        Mavjud fayllar `<name>.pre_restore_<ts>` qilib saqlanadi
+        (rollback mumkin).
+        """
+        body = request.get_json(silent=True) or {}
+        filename = body.get("file", "").strip()
+        if not filename:
+            return _json_err("`file` maydoni majburiy", 400)
+
+        # Path traversal himoyasi
+        if "/" in filename or "\\" in filename or ".." in filename:
+            return _json_err("Noto'g'ri fayl nomi", 400)
+
+        backup_dir = Path(db_path).parent / "backups"
+        backup_path = backup_dir / filename
+        if not backup_path.exists():
+            return _json_err(f"Backup fayli topilmadi: {filename}", 404)
+
+        verify_hash = body.get("verify_hash")
+        result = backup_mgr.restore_backup(
+            backup_path,
+            verify_hash=verify_hash,
+            keep_existing=True,
+        )
+        if result.get("success"):
+            audit(
+                "BACKUP_RESTORE",
+                actor=_audit_actor(),
+                file=filename,
+                restored_files=len(result.get("restored_files", [])),
+                backed_up_existing=len(result.get("backed_up_existing", [])),
+            )
+            return _json_ok({
+                "restored_files": result.get("restored_files", []),
+                "backed_up_existing_count": len(result.get("backed_up_existing", [])),
+                "meta": result.get("meta", {}),
+                "warning": "Agent restart kerak — yangi data effective bo'lishi uchun",
+            })
+        return _json_err(result.get("error", "Restore xatosi"), 500)
+
+    @app.get("/api/admin/diagnostics")
+    def api_diagnostics():
+        """
+        Operator diagnostika endpoint (D.C22).
+
+        Sysadmin uchun: agent holati, kameralar, queue, async tasklar,
+        watchdog, oxirgi xato vaqti. RDP/SSH kerak emas — bitta GET.
+        """
+        import os
+        import sys
+        import time as _t
+        try:
+            metrics_all = get_metrics().get_all()
+            return jsonify({
+                "agent": {
+                    "uptime_seconds": metrics_all.get("uptime_seconds"),
+                    "pid": os.getpid(),
+                    "python_version": sys.version.split()[0],
+                    "platform": sys.platform,
+                    "log_dir": str(Path(__file__).parent.parent / "logs"),
+                    "version": AGENT_VERSION,
+                },
+                "system": metrics_all.get("system", {}),
+                "cameras": metrics_all.get("frame_bus", {}),
+                "queue": metrics_all.get("queue", {}),
+                "async_tasks": metrics_all.get("agent", {}),
+                "watchdog": metrics_all.get("watchdog", {}),
+                "supervisor": metrics_all.get("supervisor", {}),
+                "timestamp": _t.time(),
+            })
+        except Exception as e:
+            return _json_err(f"Diagnostika xatosi: {e}", 500)
 
     @app.errorhandler(404)
     def not_found(e):
